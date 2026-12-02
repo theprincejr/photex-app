@@ -166,4 +166,21 @@ class PhotxUiComponentsTest {
         assertEquals("0:00", formatVideoDuration(null))
         assertEquals("0:14", formatVideoDuration(14_000L))
     }
+
+    @Test
+    fun `given smart badge mode_when rendered_then shows synced and cloud only while hiding local only`() {
+        composeRule.setContent {
+            PhotxTheme {
+                Column {
+                    PhotxSyncStatusBadge(syncState = SyncState.LOCAL_ONLY, displayMode = PhotxBadgeDisplayMode.SMART)
+                    PhotxSyncStatusBadge(syncState = SyncState.SYNCED, displayMode = PhotxBadgeDisplayMode.SMART)
+                    PhotxSyncStatusBadge(syncState = SyncState.CLOUD_ONLY, displayMode = PhotxBadgeDisplayMode.SMART)
+                }
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("On Device").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Backed Up").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Cloud Only").assertIsDisplayed()
+    }
 }

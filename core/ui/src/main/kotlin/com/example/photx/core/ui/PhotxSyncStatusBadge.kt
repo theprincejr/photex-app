@@ -107,11 +107,11 @@ public fun PhotxSyncStatusBadge(
 private fun SyncState.isActionableInSmartMode(): Boolean = when (this) {
     SyncState.QUEUED,
     SyncState.UPLOADING,
+    SyncState.SYNCED,
     SyncState.CLOUD_ONLY,
     SyncState.FAILED -> true
 
-    SyncState.LOCAL_ONLY,
-    SyncState.SYNCED -> false
+    SyncState.LOCAL_ONLY -> false
 }
 
 private fun SyncState.displayLabel(): String = when (this) {

@@ -240,3 +240,7 @@ Every technical term is explained in three parts: **Simple Meaning**, **Technica
 ### `TelegramThumbnailSource` (`thumbnailFileId` + `minithumbnailBytes`)
 - **Definition:** Live thumbnail descriptor resolved from `TdApi.GetMessage` after validating `#photx v1` ownership and correlation metadata.
 - **Use in PhotX:** Prevents reliance on stale persisted `telegram_thumb_file_id` values and provides an embedded JPEG minithumbnail fallback when a document has no separate `InputThumbnail` file.
+
+### Idempotent Cloud Catalogue Deduplication
+- **Definition:** Transactional matching of discovered `#photx v1` Telegram documents against Room using `upload_correlation_token`, `(telegram_chat_id, telegram_message_id)`, and streaming `sha256` (never filename-only matching).
+- **Use in PhotX:** Prevents duplicate gallery tiles when syncing Saved Messages repeatedly or when a local photo (`LOCAL_ONLY` or `SYNCED`) already exists on the device, promoting matching local rows to `SYNCED` while preserving local URIs and folder settings.

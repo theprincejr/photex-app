@@ -191,13 +191,23 @@ public class GalleryViewModel @Inject constructor(
             when (val result = galleryRepository.discoverCloudOnlyMedia()) {
                 is Outcome.Success -> {
                     val s = result.value
-                    localState.update {
-                        it.copy(
-                            backupErrorMessage = null,
-                            backupFeedbackMessage = "Cloud sync: ${s.discoveredCount} PhotX backup(s), " +
-                                "${s.insertedCloudOnlyCount} new cloud-only."
-                        )
+                    val matchedTotal = s.matchedExistingCount + s.matchedLocalPromotedCount
+                    val message = buildString {
+                        append("Cloud sync: ${s.discoveredCount} PhotX backup(s)")
+                        append(" · $matchedTotal matched")
+                        if (s.matchedLocalPromotedCount > 0) {
+                            append(" (${s.matchedLocalPromotedCount} local marked backed up)")
+                        }
+                        if (s.duplicateCloudSkippedCount > 0) {
+                            append(" · ${s.duplicateCloudSkippedCount} duplicate skipped")
+                        }
+                        append(" · ${s.insertedCloudOnlyCount} new cloud-only")
+                        if (s.ignoredNonPhotxCount > 0) {
+                            append(" · ${s.ignoredNonPhotxCount} ignored")
+                        }
+                        append(".")
                     }
+                    localState.update { it.copy(backupErrorMessage = null, backupFeedbackMessage = message) }
                 }
 
                 is Outcome.Failure -> localState.update {

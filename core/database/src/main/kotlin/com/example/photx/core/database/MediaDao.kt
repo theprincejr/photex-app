@@ -115,6 +115,8 @@ public sealed interface LocalMediaUpsertResult {
  */
 public enum class CloudOnlyUpsertResult {
     MATCHED_EXISTING,
+    MATCHED_LOCAL_PROMOTED,
+    DUPLICATE_CLOUD_SKIPPED,
     INSERTED_CLOUD_ONLY
 }
 
@@ -178,10 +180,10 @@ public abstract class MediaDao {
         return LocalMediaUpsertResult.MetadataUpdated(target.id)
     }
 
-    @Query("SELECT * FROM media_items ORDER BY taken_at DESC, id DESC")
+    @Query("SELECT * FROM media_items WHERE dedup_canonical_id IS NULL ORDER BY taken_at DESC, id DESC")
     public abstract fun observeTimelinePagingSource(): PagingSource<Int, MediaItemEntity>
 
-    @Query("SELECT COUNT(*) FROM media_items")
+    @Query("SELECT COUNT(*) FROM media_items WHERE dedup_canonical_id IS NULL")
     public abstract fun observeTotalCount(): Flow<Int>
 
     @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
@@ -190,8 +192,25 @@ public abstract class MediaDao {
     @Query("SELECT * FROM media_items WHERE local_uri = :localUri LIMIT 1")
     public abstract suspend fun findByLocalUri(localUri: String): MediaItemEntity?
 
-    @Query("SELECT * FROM media_items WHERE sha256 = :sha256 ORDER BY taken_at DESC, id DESC")
+    @Query(
+        "SELECT * FROM media_items WHERE sha256 = :sha256 AND dedup_canonical_id IS NULL " +
+            "ORDER BY CASE WHEN local_uri IS NOT NULL THEN 0 ELSE 1 END, taken_at DESC, id DESC"
+    )
     public abstract suspend fun findBySha256(sha256: String): List<MediaItemEntity>
+
+    @Query(
+        "SELECT * FROM media_items WHERE upload_correlation_token = :token AND dedup_canonical_id IS NULL LIMIT 1"
+    )
+    public abstract suspend fun findByCorrelationToken(token: String): MediaItemEntity?
+
+    @Query(
+        "SELECT * FROM media_items WHERE local_uri IS NOT NULL AND (sha256 IS NULL OR sha256 = '') " +
+            "AND dedup_canonical_id IS NULL"
+    )
+    public abstract suspend fun findLocalItemsMissingSha256(): List<MediaItemEntity>
+
+    @Query("UPDATE media_items SET sha256 = :sha256 WHERE id = :id AND (sha256 IS NULL OR sha256 = '')")
+    public abstract suspend fun updateLocalSha256IfMissing(id: String, sha256: String): Int
 
     @Query(
         "SELECT * FROM media_items WHERE telegram_chat_id = :chatId AND telegram_message_id = :messageId LIMIT 1"
@@ -204,29 +223,106 @@ public abstract class MediaDao {
     )
     public abstract suspend fun updateTelegramThumbFileId(id: String, thumbFileId: Int): Int
 
-    @Query("SELECT * FROM media_items WHERE sync_state = 'CLOUD_ONLY' ORDER BY taken_at DESC, id DESC")
+    @Query(
+        "UPDATE media_items SET " +
+            "sha256 = COALESCE(NULLIF(sha256, ''), :sha256), " +
+            "sync_state = 'SYNCED', " +
+            "telegram_chat_id = :chatId, " +
+            "telegram_message_id = :messageId, " +
+            "telegram_file_id = COALESCE(:fileId, telegram_file_id), " +
+            "telegram_thumb_file_id = COALESCE(:thumbFileId, telegram_thumb_file_id), " +
+            "upload_correlation_token = COALESCE(NULLIF(upload_correlation_token, ''), :correlationToken), " +
+            "upload_attempt_uncertain = 0 " +
+            "WHERE id = :id AND local_uri IS NOT NULL AND sync_state IN ('LOCAL_ONLY', 'QUEUED', 'FAILED')"
+    )
+    @Suppress("LongParameterList")
+    protected abstract suspend fun promoteLocalMatchToSynced(
+        id: String,
+        sha256: String,
+        chatId: Long,
+        messageId: Long,
+        fileId: Int?,
+        thumbFileId: Int?,
+        correlationToken: String?
+    ): Int
+
+    @Query(
+        "SELECT * FROM media_items WHERE sync_state = 'CLOUD_ONLY' AND dedup_canonical_id IS NULL " +
+            "ORDER BY taken_at DESC, id DESC"
+    )
     public abstract suspend fun findCloudOnlyItems(): List<MediaItemEntity>
 
     @Transaction
     public open suspend fun upsertDiscoveredCloudOnly(discovered: MediaItemEntity): CloudOnlyUpsertResult {
-        val chatId = discovered.telegramChatId
-        val msgId = discovered.telegramMessageId
-        val existing = if (chatId != null && msgId != null) {
-            findByTelegramRef(chatId, msgId)
+        val existing = resolveCanonicalExistingForDiscovery(discovered)
+        return when {
+            existing == null -> {
+                insertLocalIgnore(discovered)
+                CloudOnlyUpsertResult.INSERTED_CLOUD_ONLY
+            }
+
+            canPromoteLocalMatch(existing, discovered) -> {
+                promoteLocalMatchToSynced(
+                    id = existing.id,
+                    sha256 = discovered.sha256.orEmpty(),
+                    chatId = discovered.telegramChatId!!,
+                    messageId = discovered.telegramMessageId!!,
+                    fileId = discovered.telegramFileId,
+                    thumbFileId = discovered.telegramThumbFileId,
+                    correlationToken = discovered.uploadCorrelationToken
+                )
+                CloudOnlyUpsertResult.MATCHED_LOCAL_PROMOTED
+            }
+
+            isDuplicateRemoteRef(existing, discovered) -> CloudOnlyUpsertResult.DUPLICATE_CLOUD_SKIPPED
+
+            else -> {
+                val remoteThumbId = discovered.telegramThumbFileId
+                if (remoteThumbId != null && existing.telegramThumbFileId != remoteThumbId) {
+                    updateTelegramThumbFileId(existing.id, remoteThumbId)
+                }
+                CloudOnlyUpsertResult.MATCHED_EXISTING
+            }
+        }
+    }
+
+    private suspend fun resolveCanonicalExistingForDiscovery(discovered: MediaItemEntity): MediaItemEntity? {
+        val byToken = discovered.uploadCorrelationToken?.takeIf { it.isNotBlank() }?.let {
+            findByCorrelationToken(it)
+        }
+        val byRef = if (discovered.telegramChatId != null && discovered.telegramMessageId != null) {
+            findByTelegramRef(discovered.telegramChatId, discovered.telegramMessageId)
         } else {
             null
-        } ?: discovered.sha256?.let { findBySha256(it).firstOrNull() }
-
-        return if (existing != null) {
-            val remoteThumbId = discovered.telegramThumbFileId
-            if (remoteThumbId != null && existing.telegramThumbFileId != remoteThumbId) {
-                updateTelegramThumbFileId(existing.id, remoteThumbId)
-            }
-            CloudOnlyUpsertResult.MATCHED_EXISTING
-        } else {
-            insertLocalIgnore(discovered)
-            CloudOnlyUpsertResult.INSERTED_CLOUD_ONLY
         }
+        val bySha = discovered.sha256?.takeIf { it.isNotBlank() }?.let { findBySha256(it).firstOrNull() }
+        val matched = byToken ?: byRef ?: bySha ?: return null
+        val canonicalId = matched.dedupCanonicalId
+        return if (canonicalId != null) getById(canonicalId) ?: matched else matched
+    }
+
+    private fun canPromoteLocalMatch(existing: MediaItemEntity, discovered: MediaItemEntity): Boolean =
+        existing.localUri != null &&
+            existing.syncState in PROMOTABLE_LOCAL_STATES &&
+            !discovered.sha256.isNullOrBlank() &&
+            discovered.telegramChatId != null &&
+            discovered.telegramChatId != 0L &&
+            discovered.telegramMessageId != null &&
+            discovered.telegramMessageId > 0L
+
+    private fun isDuplicateRemoteRef(existing: MediaItemEntity, discovered: MediaItemEntity): Boolean {
+        val existingChat = existing.telegramChatId
+        val existingMsg = existing.telegramMessageId
+        val newChat = discovered.telegramChatId
+        val newMsg = discovered.telegramMessageId
+        return existingChat != null && existingChat != 0L &&
+            existingMsg != null && existingMsg > 0L &&
+            newChat != null && newMsg != null &&
+            (existingChat != newChat || existingMsg != newMsg)
+    }
+
+    private companion object {
+        val PROMOTABLE_LOCAL_STATES = setOf(SyncState.LOCAL_ONLY, SyncState.QUEUED, SyncState.FAILED)
     }
 
     @Query("SELECT * FROM media_items WHERE sync_state = :syncState ORDER BY taken_at ASC, id ASC LIMIT 1")
@@ -254,7 +350,7 @@ public abstract class MediaDao {
             "AS failedCount, " +
             "COALESCE(SUM(CASE WHEN upload_attempt_uncertain = 1 THEN 1 ELSE 0 END), 0) " +
             "AS waitingForReconciliationCount " +
-            "FROM media_items"
+            "FROM media_items WHERE dedup_canonical_id IS NULL"
     )
     public abstract fun observeBackupStatusCounts(): Flow<MediaBackupCountsTuple>
 }

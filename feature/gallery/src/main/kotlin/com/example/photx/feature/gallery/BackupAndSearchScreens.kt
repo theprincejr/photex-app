@@ -99,10 +99,10 @@ public fun BackupScreen(
                 onDiscoverCloudMedia = onDiscoverCloudMedia
             )
         }
-        val err = uiState.refreshErrorMessage ?: uiState.backupErrorMessage
-        if (err != null) {
+        (uiState.refreshErrorMessage ?: uiState.backupErrorMessage)?.let { err ->
             item { PhotxErrorState(title = "Sync status warning", message = err, onRetry = onRetryScan) }
         }
+        uiState.backupFeedbackMessage?.let { feedback -> item { BackupFeedbackBanner(feedback = feedback) } }
         if (summary.totalCount == 0) {
             item {
                 PhotxEmptyState(
@@ -136,6 +136,19 @@ public fun BackupScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BackupFeedbackBanner(feedback: String) {
+    val colors = PhotxTheme.colorScheme
+    Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surfaceVariant) {
+        Text(
+            text = feedback,
+            style = PhotxTheme.typography.bodyMedium,
+            color = colors.onSurface,
+            modifier = Modifier.fillMaxWidth().padding(PhotxTheme.spacing.md)
+        )
     }
 }
 

@@ -33,6 +33,8 @@ public data class RestoreToDeviceResult(
 public data class CloudDiscoverySummary(
     public val discoveredCount: Int = 0,
     public val matchedExistingCount: Int = 0,
+    public val matchedLocalPromotedCount: Int = 0,
+    public val duplicateCloudSkippedCount: Int = 0,
     public val insertedCloudOnlyCount: Int = 0,
     public val ignoredNonPhotxCount: Int = 0
 )
