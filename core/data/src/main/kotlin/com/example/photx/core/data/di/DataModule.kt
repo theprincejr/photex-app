@@ -18,6 +18,7 @@ import com.example.photx.core.domain.backup.TelegramBackupGateway
 import com.example.photx.core.domain.gallery.ActiveUploadRegistry
 import com.example.photx.core.domain.gallery.GalleryRepository
 import com.example.photx.core.media.MediaStoreRestorer
+import com.example.photx.core.media.UploadFileStager
 import com.example.photx.core.media.di.PhotxMediaServices
 import dagger.Module
 import dagger.Provides
@@ -77,6 +78,7 @@ public object DataModule {
         mediaStoreRestorer: MediaStoreRestorer,
         folderBackupDao: FolderBackupDao,
         backupScheduler: BackupScheduler,
+        uploadFileStager: UploadFileStager,
         dispatcherProvider: DispatcherProvider
     ): GalleryRepository = DefaultGalleryRepository(
         daos = daos,
@@ -88,7 +90,8 @@ public object DataModule {
         restoreCacheDir = File(context.cacheDir, "viewer_originals"),
         mediaStoreRestorer = mediaStoreRestorer,
         folderBackupDao = folderBackupDao,
-        backupScheduler = backupScheduler
+        backupScheduler = backupScheduler,
+        uploadFileStager = uploadFileStager
     )
 
     @Provides

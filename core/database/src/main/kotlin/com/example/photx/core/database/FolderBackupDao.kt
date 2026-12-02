@@ -46,7 +46,7 @@ public abstract class FolderBackupDao {
             "AND m3.local_uri IS NOT NULL ORDER BY m3.taken_at DESC, m3.id DESC LIMIT 1) " +
             "AS coverLocalUri " +
             "FROM folder_backup_preferences p " +
-            "LEFT JOIN media_items m ON m.folder_id = p.folder_id " +
+            "LEFT JOIN media_items m ON m.folder_id = p.folder_id AND m.dedup_canonical_id IS NULL " +
             "GROUP BY p.folder_id " +
             "ORDER BY p.auto_backup_enabled DESC, p.display_name COLLATE NOCASE ASC"
     )

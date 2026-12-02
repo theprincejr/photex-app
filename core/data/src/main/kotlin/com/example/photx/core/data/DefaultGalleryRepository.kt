@@ -37,6 +37,7 @@ import com.example.photx.core.domain.gallery.RestoreToDeviceResult
 import com.example.photx.core.media.MediaStoreRestorer
 import com.example.photx.core.media.MediaUriStatus
 import com.example.photx.core.media.ScannedMediaItem
+import com.example.photx.core.media.UploadFileStager
 import com.example.photx.core.media.di.PhotxMediaServices
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
@@ -64,7 +65,8 @@ internal class DefaultGalleryRepository(
     private val restoreCacheDir: File? = null,
     private val mediaStoreRestorer: MediaStoreRestorer? = null,
     private val folderBackupDao: FolderBackupDao? = null,
-    private val backupScheduler: BackupScheduler? = null
+    private val backupScheduler: BackupScheduler? = null,
+    private val uploadFileStager: UploadFileStager? = null
 ) : GalleryRepository {
     private val mediaDao: MediaDao = daos.mediaDao
     private val syncStateDao: SyncStateDao = daos.syncStateDao
@@ -473,22 +475,28 @@ internal class DefaultGalleryRepository(
         activeMediaIds = reconciliationDao.getAllMediaIds().toSet()
     )
 
-    override suspend fun discoverCloudOnlyMedia(): Outcome<CloudDiscoverySummary, AppError> =
+    override suspend fun discoverCloudOnlyMedia(): Outcome<CloudDiscoverySummary, AppError> = reconcileMutex.withLock {
         withContext(dispatcherProvider.io) {
             val gateway = telegramBackupGateway
-                ?: return@withContext Outcome.Failure(AppError.Unexpected("Telegram backup gateway is unavailable."))
+                ?: return@withContext Outcome.Failure(
+                    AppError.Unexpected("Telegram backup gateway is unavailable.")
+                )
+            backfillMissingLocalSha256()
             var cursor = 0L
             var discovered = 0
             var matched = 0
+            var matchedLocalPromoted = 0
+            var duplicateSkipped = 0
             var inserted = 0
             var ignored = 0
 
             for (pageIndex in 0 until CLOUD_DISCOVERY_MAX_PAGES) {
-                val pageOutcome = gateway.discoverBackedUpDocuments(
-                    fromMessageId = cursor,
-                    limit = CLOUD_DISCOVERY_PAGE_SIZE
-                )
-                val page = when (pageOutcome) {
+                val page = when (
+                    val pageOutcome = gateway.discoverBackedUpDocuments(
+                        cursor,
+                        CLOUD_DISCOVERY_PAGE_SIZE
+                    )
+                ) {
                     is Outcome.Failure -> return@withContext Outcome.Failure(pageOutcome.error)
                     is Outcome.Success -> pageOutcome.value
                 }
@@ -497,6 +505,8 @@ internal class DefaultGalleryRepository(
                     discovered += 1
                     when (mediaDao.upsertDiscoveredCloudOnly(backup.toCloudOnlyEntity())) {
                         CloudOnlyUpsertResult.MATCHED_EXISTING -> matched += 1
+                        CloudOnlyUpsertResult.MATCHED_LOCAL_PROMOTED -> matchedLocalPromoted += 1
+                        CloudOnlyUpsertResult.DUPLICATE_CLOUD_SKIPPED -> duplicateSkipped += 1
                         CloudOnlyUpsertResult.INSERTED_CLOUD_ONLY -> inserted += 1
                     }
                 }
@@ -504,15 +514,38 @@ internal class DefaultGalleryRepository(
                 cursor = page.nextFromMessageId
             }
 
-            mediaDao.findCloudOnlyItems().forEach { cloudItem ->
-                if (cloudItem.telegramThumbFileId != null &&
-                    !mediaServices.thumbnailGenerator.isThumbnailUsable(cloudItem.localThumbPath)
-                ) {
-                    ensureCloudThumbnail(cloudItem.id)
-                }
-            }
-            Outcome.Success(CloudDiscoverySummary(discovered, matched, inserted, ignored))
+            ensureMissingCloudThumbnails()
+            Outcome.Success(
+                CloudDiscoverySummary(
+                    discoveredCount = discovered,
+                    matchedExistingCount = matched,
+                    matchedLocalPromotedCount = matchedLocalPromoted,
+                    duplicateCloudSkippedCount = duplicateSkipped,
+                    insertedCloudOnlyCount = inserted,
+                    ignoredNonPhotxCount = ignored
+                )
+            )
         }
+    }
+
+    private suspend fun ensureMissingCloudThumbnails() {
+        mediaDao.findCloudOnlyItems().forEach { cloudItem ->
+            if (!mediaServices.thumbnailGenerator.isThumbnailUsable(cloudItem.localThumbPath)) {
+                ensureCloudThumbnail(cloudItem.id)
+            }
+        }
+    }
+
+    private suspend fun backfillMissingLocalSha256() {
+        val stager = uploadFileStager ?: return
+        mediaDao.findLocalItemsMissingSha256().forEach { item ->
+            val localUri = item.localUri ?: return@forEach
+            val shaOutcome = stager.computeSha256(localUri)
+            if (shaOutcome is Outcome.Success && shaOutcome.value.isNotBlank()) {
+                mediaDao.updateLocalSha256IfMissing(item.id, shaOutcome.value)
+            }
+        }
+    }
 
     override suspend fun ensureCloudThumbnail(id: String): Outcome<String, AppError> =
         withContext(dispatcherProvider.io) {

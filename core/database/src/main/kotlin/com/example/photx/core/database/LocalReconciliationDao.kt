@@ -35,7 +35,10 @@ public data class LocalTrackedSnapshot(
  */
 @Dao
 public abstract class LocalReconciliationDao {
-    @Query("SELECT * FROM media_items ORDER BY taken_at DESC, id DESC LIMIT :limit")
+    @Query(
+        "SELECT * FROM media_items WHERE dedup_canonical_id IS NULL " +
+            "ORDER BY taken_at DESC, id DESC LIMIT :limit"
+    )
     public abstract fun observeRecentItems(limit: Int): Flow<List<MediaItemEntity>>
 
     @Query(
