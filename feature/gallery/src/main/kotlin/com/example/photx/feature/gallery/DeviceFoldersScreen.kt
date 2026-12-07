@@ -276,7 +276,7 @@ private fun FolderCoverThumbnail(folder: DeviceFolderSummary) {
 }
 
 @Composable
-private fun EnableFolderBackupDialog(folder: DeviceFolderSummary, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+internal fun EnableFolderBackupDialog(folder: DeviceFolderSummary, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(text = "Back up ${folder.displayName}?") },

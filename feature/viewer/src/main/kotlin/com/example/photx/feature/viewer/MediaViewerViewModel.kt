@@ -5,9 +5,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.photx.core.common.Outcome
+import com.example.photx.core.domain.backup.BackupScheduler
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.GalleryRepository
 import com.example.photx.core.domain.gallery.ObserveGalleryTimelineUseCase
+import com.example.photx.core.domain.gallery.RefreshLocalMediaUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,7 +53,11 @@ public data class MediaViewerUiState(
     public val initialIndex: Int = 0,
     public val isLoading: Boolean = true,
     public val cloudOriginalStates: Map<String, CloudOriginalUiState> = emptyMap(),
-    public val restoreStates: Map<String, CloudRestoreUiState> = emptyMap()
+    public val restoreStates: Map<String, CloudRestoreUiState> = emptyMap(),
+    public val isVerifyingFreeUp: Boolean = false,
+    public val pendingDeleteUris: List<String> = emptyList(),
+    public val actionFeedbackMessage: String? = null,
+    public val actionErrorMessage: String? = null
 )
 
 /**
@@ -61,13 +67,16 @@ public data class MediaViewerUiState(
 public class MediaViewerViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val galleryRepository: GalleryRepository,
-    observeTimelineUseCase: ObserveGalleryTimelineUseCase
+    observeTimelineUseCase: ObserveGalleryTimelineUseCase,
+    private val backupScheduler: BackupScheduler,
+    private val refreshLocalMediaUseCase: RefreshLocalMediaUseCase
 ) : ViewModel() {
     private val initialItemId: String = savedStateHandle.get<String>(ARG_MEDIA_ID).orEmpty()
     private val fallbackItem = MutableStateFlow<GalleryMediaItem?>(null)
     private val resolvedInitial = MutableStateFlow(false)
     private val cloudOriginalStates = MutableStateFlow<Map<String, CloudOriginalUiState>>(emptyMap())
     private val restoreStates = MutableStateFlow<Map<String, CloudRestoreUiState>>(emptyMap())
+    private val actionState = MutableStateFlow(ViewerActionMutableState())
 
     init {
         if (initialItemId.isNotBlank()) {
@@ -84,9 +93,9 @@ public class MediaViewerViewModel @Inject constructor(
         observeTimelineUseCase(limit = VIEWER_WINDOW_LIMIT),
         fallbackItem,
         resolvedInitial,
-        cloudOriginalStates,
-        restoreStates
-    ) { recent, single, loaded, originals, restores ->
+        combine(cloudOriginalStates, restoreStates, ::Pair),
+        actionState
+    ) { recent, single, loaded, (originals, restores), actions ->
         val list = when {
             recent.any { it.id == initialItemId } -> recent
             single != null -> listOf(single) + recent.filterNot { it.id == single.id }
@@ -98,7 +107,11 @@ public class MediaViewerViewModel @Inject constructor(
             initialIndex = idx,
             isLoading = !loaded && list.isEmpty(),
             cloudOriginalStates = originals,
-            restoreStates = restores
+            restoreStates = restores,
+            isVerifyingFreeUp = actions.isVerifyingFreeUp,
+            pendingDeleteUris = actions.pendingDeleteUris,
+            actionFeedbackMessage = actions.feedbackMessage,
+            actionErrorMessage = actions.errorMessage
         )
     }.stateIn(
         scope = viewModelScope,
@@ -171,6 +184,76 @@ public class MediaViewerViewModel @Inject constructor(
             }
         }
     }
+
+    public fun backupItem(itemId: String) {
+        viewModelScope.launch {
+            runCatching { backupScheduler.enqueueBackup(listOf(itemId)) }
+                .onSuccess {
+                    fallbackItem.value = galleryRepository.getMediaById(itemId)
+                    actionState.update {
+                        it.copy(errorMessage = null, feedbackMessage = "Queued for backup.")
+                    }
+                }
+                .onFailure { error ->
+                    actionState.update {
+                        it.copy(
+                            feedbackMessage = null,
+                            errorMessage = error.message ?: "Unable to queue backup."
+                        )
+                    }
+                }
+        }
+    }
+
+    public fun requestFreeUpItem(itemId: String) {
+        if (actionState.value.isVerifyingFreeUp) return
+        actionState.update { it.copy(isVerifyingFreeUp = true, errorMessage = null, feedbackMessage = null) }
+        viewModelScope.launch {
+            val item = galleryRepository.getMediaById(itemId)
+            val uri = item?.localUri
+            if (uri == null) {
+                actionState.update {
+                    it.copy(isVerifyingFreeUp = false, errorMessage = "Local copy is already removed.")
+                }
+                return@launch
+            }
+            when (val verified = galleryRepository.verifyRemoteBackupForDeletion(itemId)) {
+                is Outcome.Success -> actionState.update {
+                    it.copy(isVerifyingFreeUp = false, pendingDeleteUris = listOf(uri), errorMessage = null)
+                }
+
+                is Outcome.Failure -> actionState.update {
+                    it.copy(isVerifyingFreeUp = false, errorMessage = verified.error.message)
+                }
+            }
+        }
+    }
+
+    public fun onLocalDeletionResult(confirmed: Boolean, currentItemId: String) {
+        actionState.update {
+            it.copy(
+                pendingDeleteUris = emptyList(),
+                feedbackMessage = if (confirmed) "Local copy removed; cloud-only backup preserved." else null
+            )
+        }
+        if (confirmed) {
+            viewModelScope.launch {
+                refreshLocalMediaUseCase()
+                fallbackItem.value = galleryRepository.getMediaById(currentItemId)
+            }
+        }
+    }
+
+    public fun clearActionMessages() {
+        actionState.update { it.copy(feedbackMessage = null, errorMessage = null) }
+    }
+
+    private data class ViewerActionMutableState(
+        val isVerifyingFreeUp: Boolean = false,
+        val pendingDeleteUris: List<String> = emptyList(),
+        val feedbackMessage: String? = null,
+        val errorMessage: String? = null
+    )
 
     public companion object {
         public const val ARG_MEDIA_ID: String = "mediaId"

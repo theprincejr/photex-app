@@ -9,8 +9,8 @@ android {
 
     defaultConfig {
         applicationId = "com.example.photx"
-        versionCode = 2
-        versionName = "0.1.0-beta.2"
+        versionCode = 3
+        versionName = "0.1.0-beta.3"
     }
 
     val releaseKeystorePath = System.getenv("PHOTX_KEYSTORE_PATH")

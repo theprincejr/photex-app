@@ -2,18 +2,29 @@
 
 package com.example.photx.feature.viewer
 
+import android.app.Activity
 import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -28,7 +39,6 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -45,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,6 +65,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -68,17 +81,24 @@ import com.example.photx.core.model.SyncState
 import com.example.photx.core.ui.PhotxBadgeDisplayMode
 import com.example.photx.core.ui.PhotxEmptyState
 import com.example.photx.core.ui.PhotxSyncStatusBadge
+import com.example.photx.core.ui.photxSharedMediaElement
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
+import kotlinx.coroutines.launch
 
 private const val MIN_ZOOM_SCALE = 1f
 private const val DOUBLE_TAP_ZOOM_SCALE = 2.5f
 private const val MAX_ZOOM_SCALE = 4f
 private const val MAX_VIEWER_BITMAP_DIMENSION = 4096
 private const val PREVIEW_DIM_ALPHA = 0.25f
+private const val DRAG_DISMISS_THRESHOLD_DP = 140
+private const val DRAG_BACKDROP_FADE_RANGE_PX = 700f
+private const val DRAG_SCALE_DAMPING_PX = 2400f
+private const val DRAG_HIDE_CONTROLS_THRESHOLD_PX = 12f
 private const val SHA256_PREVIEW_CHARS = 16
 private const val BYTES_PER_KB = 1024.0
 private const val BYTES_PER_MB = BYTES_PER_KB * BYTES_PER_KB
@@ -97,12 +117,35 @@ public fun MediaViewerRoute(
     viewModel: MediaViewerViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var activeItemId by remember { mutableStateOf("") }
+    val deleteLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onLocalDeletionResult(result.resultCode == Activity.RESULT_OK, activeItemId)
+    }
+    LaunchedEffect(uiState.pendingDeleteUris) {
+        val uris = uiState.pendingDeleteUris
+        if (uris.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val intentSender = MediaStore.createDeleteRequest(
+                context.contentResolver,
+                uris.map(Uri::parse)
+            ).intentSender
+            deleteLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        }
+    }
+
     MediaViewerScreen(
         uiState = uiState,
         onBack = onBack,
         onEnsureCloudOriginal = { id -> viewModel.ensureCloudOriginalLoaded(id) },
         onRetryCloudOriginal = { id -> viewModel.ensureCloudOriginalLoaded(id, forceRetry = true) },
         onRestoreToDevice = viewModel::restoreToDevice,
+        onBackupItem = viewModel::backupItem,
+        onFreeUpItem = { id ->
+            activeItemId = id
+            viewModel.requestFreeUpItem(id)
+        },
         modifier = modifier
     )
 }
@@ -115,7 +158,9 @@ public fun MediaViewerScreen(
     modifier: Modifier = Modifier,
     onEnsureCloudOriginal: (String) -> Unit = {},
     onRetryCloudOriginal: (String) -> Unit = {},
-    onRestoreToDevice: (String) -> Unit = {}
+    onRestoreToDevice: (String) -> Unit = {},
+    onBackupItem: (String) -> Unit = {},
+    onFreeUpItem: (String) -> Unit = {}
 ) {
     var showControls by remember { mutableStateOf(true) }
     var showInfoSheet by remember { mutableStateOf(false) }
@@ -123,7 +168,7 @@ public fun MediaViewerScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color.Transparent)
     ) {
         when {
             uiState.isLoading -> CircularProgressIndicator(
@@ -136,14 +181,14 @@ public fun MediaViewerScreen(
                 message = "The selected item could not be found in the local gallery index.",
                 primaryActionLabel = "Back",
                 onPrimaryAction = onBack,
-                modifier = Modifier.align(Alignment.Center)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .align(Alignment.Center)
             )
 
             else -> ViewerPagerContent(
-                items = uiState.items,
-                initialIndex = uiState.initialIndex,
-                cloudOriginalStates = uiState.cloudOriginalStates,
-                restoreStates = uiState.restoreStates,
+                uiState = uiState,
                 showControls = showControls,
                 showInfoSheet = showInfoSheet,
                 onToggleControls = { showControls = !showControls },
@@ -151,6 +196,8 @@ public fun MediaViewerScreen(
                 onEnsureCloudOriginal = onEnsureCloudOriginal,
                 onRetryCloudOriginal = onRetryCloudOriginal,
                 onRestoreToDevice = onRestoreToDevice,
+                onBackupItem = onBackupItem,
+                onFreeUpItem = onFreeUpItem,
                 onBack = onBack
             )
         }
@@ -160,10 +207,7 @@ public fun MediaViewerScreen(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ViewerPagerContent(
-    items: List<GalleryMediaItem>,
-    initialIndex: Int,
-    cloudOriginalStates: Map<String, CloudOriginalUiState>,
-    restoreStates: Map<String, CloudRestoreUiState>,
+    uiState: MediaViewerUiState,
     showControls: Boolean,
     showInfoSheet: Boolean,
     onToggleControls: () -> Unit,
@@ -171,15 +215,24 @@ private fun ViewerPagerContent(
     onEnsureCloudOriginal: (String) -> Unit,
     onRetryCloudOriginal: (String) -> Unit,
     onRestoreToDevice: (String) -> Unit,
+    onBackupItem: (String) -> Unit,
+    onFreeUpItem: (String) -> Unit,
     onBack: () -> Unit
 ) {
+    val items = uiState.items
     val pagerState = rememberPagerState(
-        initialPage = initialIndex.coerceIn(0, items.lastIndex),
+        initialPage = uiState.initialIndex.coerceIn(0, items.lastIndex),
         pageCount = { items.size }
     )
     val currentItem = items[pagerState.currentPage]
-    val currentCloudState = cloudOriginalStates[currentItem.id] ?: CloudOriginalUiState.Idle
-    val currentRestoreState = restoreStates[currentItem.id] ?: CloudRestoreUiState.Idle
+    val currentCloudState = uiState.cloudOriginalStates[currentItem.id] ?: CloudOriginalUiState.Idle
+    val currentRestoreState = uiState.restoreStates[currentItem.id] ?: CloudRestoreUiState.Idle
+    val dragOffsetY = remember { Animatable(0f) }
+    val dragScope = rememberCoroutineScope()
+    val dismissThresholdPx = with(LocalDensity.current) { DRAG_DISMISS_THRESHOLD_DP.dp.toPx() }
+    val backdropAlpha = (1f - (abs(dragOffsetY.value) / DRAG_BACKDROP_FADE_RANGE_PX)).coerceIn(0.35f, 1f)
+    val dragScale = (1f - (abs(dragOffsetY.value) / DRAG_SCALE_DAMPING_PX)).coerceIn(0.84f, 1f)
+    val controlsVisible = showControls && abs(dragOffsetY.value) <= DRAG_HIDE_CONTROLS_THRESHOLD_PX
 
     LaunchedEffect(currentItem.id, currentItem.syncState, currentItem.mediaType) {
         if (currentItem.syncState == SyncState.CLOUD_ONLY && currentItem.mediaType == MediaType.IMAGE) {
@@ -187,53 +240,140 @@ private fun ViewerPagerContent(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
-            val pageItem = items[page]
-            val pageCloudState = cloudOriginalStates[pageItem.id] ?: CloudOriginalUiState.Idle
+    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = backdropAlpha))) {
+        ViewerDismissiblePager(
+            pagerState = pagerState,
+            items = items,
+            cloudOriginalStates = uiState.cloudOriginalStates,
+            dragOffsetY = dragOffsetY.value,
+            dragScale = dragScale,
+            onDragDelta = { delta -> dragScope.launch { dragOffsetY.snapTo(dragOffsetY.value + delta) } },
+            onDragRelease = {
+                if (abs(dragOffsetY.value) >= dismissThresholdPx) {
+                    onBack()
+                } else {
+                    dragScope.launch {
+                        dragOffsetY.animateTo(
+                            0f,
+                            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
+                        )
+                    }
+                }
+            },
+            onTap = onToggleControls,
+            onRetryCloudOriginal = onRetryCloudOriginal
+        )
+        ViewerOverlayBars(
+            uiState = uiState,
+            currentItem = currentItem,
+            controlsVisible = controlsVisible,
+            showInfoSheet = showInfoSheet,
+            onShowInfoChange = onShowInfoChange,
+            onBackupItem = onBackupItem,
+            onFreeUpItem = onFreeUpItem,
+            onRestoreToDevice = onRestoreToDevice,
+            onBack = onBack
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BoxScope.ViewerOverlayBars(
+    uiState: MediaViewerUiState,
+    currentItem: GalleryMediaItem,
+    controlsVisible: Boolean,
+    showInfoSheet: Boolean,
+    onShowInfoChange: (Boolean) -> Unit,
+    onBackupItem: (String) -> Unit,
+    onFreeUpItem: (String) -> Unit,
+    onRestoreToDevice: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    val currentCloudState = uiState.cloudOriginalStates[currentItem.id] ?: CloudOriginalUiState.Idle
+    val currentRestoreState = uiState.restoreStates[currentItem.id] ?: CloudRestoreUiState.Idle
+    AnimatedVisibility(
+        visible = controlsVisible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.TopCenter)
+    ) { ViewerTopBar(item = currentItem, onBack = onBack, onOpenInfo = { onShowInfoChange(true) }) }
+    AnimatedVisibility(
+        visible = controlsVisible,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier.align(Alignment.BottomCenter)
+    ) {
+        ViewerBottomActionBar(
+            item = currentItem,
+            cloudOriginalState = currentCloudState,
+            restoreState = currentRestoreState,
+            isVerifyingFreeUp = uiState.isVerifyingFreeUp,
+            feedbackMessage = uiState.actionFeedbackMessage,
+            errorMessage = uiState.actionErrorMessage,
+            onBackupItem = { onBackupItem(currentItem.id) },
+            onFreeUpItem = { onFreeUpItem(currentItem.id) },
+            onRestoreToDevice = { onRestoreToDevice(currentItem.id) }
+        )
+    }
+    if (showInfoSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { onShowInfoChange(false) },
+            containerColor = PhotxTheme.colorScheme.surface
+        ) { MetadataInfoSheet(item = currentItem) }
+    }
+}
+
+@Composable
+private fun ViewerDismissiblePager(
+    pagerState: androidx.compose.foundation.pager.PagerState,
+    items: List<GalleryMediaItem>,
+    cloudOriginalStates: Map<String, CloudOriginalUiState>,
+    dragOffsetY: Float,
+    dragScale: Float,
+    onDragDelta: (Float) -> Unit,
+    onDragRelease: () -> Unit,
+    onTap: () -> Unit,
+    onRetryCloudOriginal: (String) -> Unit
+) {
+    val currentId = items[pagerState.currentPage].id
+    HorizontalPager(
+        state = pagerState,
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationY = dragOffsetY
+                scaleX = dragScale
+                scaleY = dragScale
+            }
+            .verticalDragToDismiss(key = currentId, onDelta = onDragDelta, onRelease = onDragRelease)
+    ) { page ->
+        val pageItem = items[page]
+        val pageCloudState = cloudOriginalStates[pageItem.id] ?: CloudOriginalUiState.Idle
+        val sharedMod = if (page == pagerState.currentPage) Modifier.photxSharedMediaElement(pageItem.id) else Modifier
+        Box(modifier = Modifier.fillMaxSize().then(sharedMod)) {
             when (pageItem.mediaType) {
                 MediaType.IMAGE -> ZoomableImagePage(
                     item = pageItem,
                     cloudOriginalState = pageCloudState,
-                    onTap = onToggleControls,
+                    onTap = onTap,
                     onRetry = { onRetryCloudOriginal(pageItem.id) }
                 )
 
                 MediaType.VIDEO -> VideoPlayerPage(item = pageItem, isCurrentPage = page == pagerState.currentPage)
             }
         }
-        AnimatedVisibility(
-            visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            ViewerTopBar(item = currentItem, onBack = onBack, onOpenInfo = { onShowInfoChange(true) })
-        }
-        AnimatedVisibility(
-            visible = showControls &&
-                (currentItem.syncState == SyncState.CLOUD_ONLY || currentRestoreState is CloudRestoreUiState.Completed),
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            CloudRestoreBar(
-                syncState = currentItem.syncState,
-                cloudOriginalState = currentCloudState,
-                restoreState = currentRestoreState,
-                onRequestRestore = { onRestoreToDevice(currentItem.id) }
-            )
-        }
-        if (showInfoSheet) {
-            ModalBottomSheet(
-                onDismissRequest = { onShowInfoChange(false) },
-                containerColor = PhotxTheme.colorScheme.surface
-            ) {
-                MetadataInfoSheet(item = currentItem)
-            }
-        }
     }
 }
+
+private fun Modifier.verticalDragToDismiss(key: Any, onDelta: (Float) -> Unit, onRelease: () -> Unit): Modifier =
+    pointerInput(key) {
+        detectVerticalDragGestures(
+            onVerticalDrag = { _, dragAmount -> onDelta(dragAmount) },
+            onDragCancel = onRelease,
+            onDragEnd = onRelease
+        )
+    }
 
 @Composable
 private fun ZoomableImagePage(
@@ -576,57 +716,7 @@ private fun ViewerTopBar(item: GalleryMediaItem, onBack: () -> Unit, onOpenInfo:
     }
 }
 
-@Composable
-private fun CloudRestoreBar(
-    syncState: SyncState,
-    cloudOriginalState: CloudOriginalUiState,
-    restoreState: CloudRestoreUiState,
-    onRequestRestore: () -> Unit
-) {
-    val spacing = PhotxTheme.spacing
-    val syncColors = PhotxTheme.syncColors
-    val notice = buildRestoreNotice(cloudOriginalState, restoreState)
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(spacing.md),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        if (notice != null) {
-            Surface(shape = CircleShape, color = PhotxTheme.glass.scrimContainer) {
-                Text(
-                    text = notice,
-                    style = PhotxTheme.typography.labelMedium,
-                    color = PhotxTheme.glass.onScrim,
-                    modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.xs)
-                )
-            }
-            Spacer(modifier = Modifier.height(spacing.sm))
-        }
-        if (syncState == SyncState.CLOUD_ONLY && restoreState !is CloudRestoreUiState.Completed) {
-            Button(
-                onClick = onRequestRestore,
-                enabled = restoreState !is CloudRestoreUiState.Restoring,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = syncColors.ctaContainer,
-                    contentColor = syncColors.onCtaContainer
-                )
-            ) {
-                Icon(imageVector = Icons.Rounded.CloudDownload, contentDescription = null)
-                Spacer(modifier = Modifier.padding(horizontal = spacing.xxs))
-                Text(
-                    text = if (restoreState is CloudRestoreUiState.Restoring) "Restoring…" else "Restore to device",
-                    style = PhotxTheme.typography.labelLarge
-                )
-            }
-        }
-    }
-}
-
-private fun buildRestoreNotice(cloudOriginalState: CloudOriginalUiState, restoreState: CloudRestoreUiState): String? =
+internal fun buildRestoreNotice(cloudOriginalState: CloudOriginalUiState, restoreState: CloudRestoreUiState): String? =
     when (restoreState) {
         is CloudRestoreUiState.Restoring -> if (restoreState.totalBytes > 0L) {
             "Restoring to device… ${formatBytes(restoreState.downloadedBytes)} / " +

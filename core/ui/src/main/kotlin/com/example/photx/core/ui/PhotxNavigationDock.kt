@@ -2,6 +2,9 @@ package com.example.photx.core.ui
 
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -31,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -116,7 +120,13 @@ private fun DockTabItem(destination: PhotxDockDestination, isSelected: Boolean, 
     val glass = PhotxTheme.glass
     val capsuleColor by animateColorAsState(
         targetValue = if (isSelected) glass.activeTabContainer else Color.Transparent,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "dockCapsule"
+    )
+    val tabScale by animateFloatAsState(
+        targetValue = if (isSelected) 1.04f else 1f,
+        animationSpec = spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium),
+        label = "dockTabScale"
     )
     val iconColor = if (isSelected) colors.primary else colors.onSurfaceVariant
     val labelColor = if (isSelected) colors.onSurface else colors.onSurfaceVariant
@@ -124,6 +134,10 @@ private fun DockTabItem(destination: PhotxDockDestination, isSelected: Boolean, 
     Column(
         modifier = Modifier
             .defaultMinSize(minHeight = DOCK_TAB_MIN_HEIGHT)
+            .graphicsLayer {
+                scaleX = tabScale
+                scaleY = tabScale
+            }
             .clip(CircleShape)
             .background(capsuleColor)
             .semantics { selected = isSelected }

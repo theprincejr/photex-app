@@ -8,7 +8,10 @@ import androidx.lifecycle.SavedStateHandle
 import com.example.photx.core.common.AppError
 import com.example.photx.core.common.Outcome
 import com.example.photx.core.designsystem.PhotxTheme
+import com.example.photx.core.domain.backup.BackupScheduler
 import com.example.photx.core.domain.backup.CloudDownloadProgress
+import com.example.photx.core.domain.backup.PhotxBackupMetadata
+import com.example.photx.core.domain.backup.TelegramConfirmedBackup
 import com.example.photx.core.domain.gallery.CloudOriginalResolution
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.GalleryReconcileSummary
@@ -16,6 +19,7 @@ import com.example.photx.core.domain.gallery.GalleryRepository
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.domain.gallery.MediaScanScope
 import com.example.photx.core.domain.gallery.ObserveGalleryTimelineUseCase
+import com.example.photx.core.domain.gallery.RefreshLocalMediaUseCase
 import com.example.photx.core.domain.gallery.RestoreToDeviceResult
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
@@ -105,17 +109,50 @@ class CloudViewerViewModelAndScreenTest {
             onProgress: (CloudDownloadProgress) -> Unit
         ): Outcome<RestoreToDeviceResult, AppError> =
             Outcome.Success(RestoreToDeviceResult(id, "content://media/external/images/media/77", "orchid_06.jpg"))
+
+        override suspend fun verifyRemoteBackupForDeletion(id: String): Outcome<TelegramConfirmedBackup, AppError> =
+            Outcome.Success(
+                TelegramConfirmedBackup(
+                    chatId = 100L,
+                    messageId = 200L,
+                    telegramFileId = 300,
+                    telegramThumbFileId = 301,
+                    metadata = PhotxBackupMetadata(
+                        sha256 = "a".repeat(64),
+                        correlationToken = "corr-1"
+                    ),
+                    fileName = "local_01.jpg",
+                    byteCount = 4113L
+                )
+            )
     }
+
+    private class FakeBackupScheduler : BackupScheduler {
+        val enqueuedIds = mutableListOf<List<String>>()
+        override suspend fun enqueueBackup(mediaIds: List<String>) {
+            enqueuedIds.add(mediaIds)
+        }
+        override suspend fun scheduleSequentialDrain(replaceIfTail: Boolean) = Unit
+        override suspend fun pauseBackup() = Unit
+    }
+
+    private fun createViewModel(
+        item: GalleryMediaItem,
+        repo: FakeViewerRepository = FakeViewerRepository(item),
+        scheduler: FakeBackupScheduler = FakeBackupScheduler()
+    ): MediaViewerViewModel = MediaViewerViewModel(
+        savedStateHandle = SavedStateHandle(mapOf(MediaViewerViewModel.ARG_MEDIA_ID to item.id)),
+        galleryRepository = repo,
+        observeTimelineUseCase = ObserveGalleryTimelineUseCase(repo),
+        backupScheduler = scheduler,
+        refreshLocalMediaUseCase = RefreshLocalMediaUseCase(repo)
+    )
 
     @Test
     fun `given cloud item_when loading fails and retries_then transitions to ready and restores`() = runTest {
         val item = cloudItem()
         val repo = FakeViewerRepository(item).apply { failNextPrepare = true }
-        val viewModel = MediaViewerViewModel(
-            savedStateHandle = SavedStateHandle(mapOf(MediaViewerViewModel.ARG_MEDIA_ID to item.id)),
-            galleryRepository = repo,
-            observeTimelineUseCase = ObserveGalleryTimelineUseCase(repo)
-        )
+        val viewModel = createViewModel(item = item, repo = repo)
 
         viewModel.ensureCloudOriginalLoaded(item.id)
         val failedState = viewModel.uiState.first { it.cloudOriginalStates[item.id] is CloudOriginalUiState.Failed }
@@ -157,9 +194,56 @@ class CloudViewerViewModelAndScreenTest {
 
         composeRule.onNodeWithText("Download failed").assertIsDisplayed()
         composeRule.onNodeWithText("Retry").performClick()
-        composeRule.onNodeWithText("Restore to device").performClick()
+        composeRule.onNodeWithText("Restore").performClick()
         assertTrue(retried)
         assertTrue(restored)
+    }
+
+    @Test
+    fun `given local and synced items_when viewer actions triggered_then handles backup free up and share`() = runTest {
+        val localItem = cloudItem(id = "local-1").copy(
+            localUri = "content://media/external/images/media/10",
+            syncState = SyncState.LOCAL_ONLY
+        )
+        val syncedItem = cloudItem(id = "synced-1").copy(
+            localUri = "content://media/external/images/media/11",
+            syncState = SyncState.SYNCED
+        )
+        val scheduler = FakeBackupScheduler()
+        val localVm = createViewModel(item = localItem, scheduler = scheduler)
+        localVm.backupItem(localItem.id)
+        assertEquals(listOf(listOf(localItem.id)), scheduler.enqueuedIds)
+        val queuedState = localVm.uiState.first { it.actionFeedbackMessage == "Queued for backup." }
+        assertEquals("Queued for backup.", queuedState.actionFeedbackMessage)
+
+        val syncedVm = createViewModel(item = syncedItem, scheduler = scheduler)
+        syncedVm.requestFreeUpItem(syncedItem.id)
+        val deleteReady = syncedVm.uiState.first { it.pendingDeleteUris.isNotEmpty() }
+        assertEquals(listOf("content://media/external/images/media/11"), deleteReady.pendingDeleteUris)
+        syncedVm.onLocalDeletionResult(confirmed = true, currentItemId = syncedItem.id)
+        val cleared = syncedVm.uiState.first { it.pendingDeleteUris.isEmpty() }
+        assertEquals("Local copy removed; cloud-only backup preserved.", cleared.actionFeedbackMessage)
+
+        var backedUp = false
+        var freedUp = false
+        composeRule.setContent {
+            PhotxTheme {
+                MediaViewerScreen(
+                    uiState = MediaViewerUiState(
+                        items = listOf(localItem, syncedItem),
+                        initialIndex = 0,
+                        isLoading = false
+                    ),
+                    onBack = {},
+                    onBackupItem = { backedUp = true },
+                    onFreeUpItem = { freedUp = true }
+                )
+            }
+        }
+        composeRule.onNodeWithText("Share").assertIsDisplayed()
+        composeRule.onNodeWithText("Back Up").performClick()
+        assertTrue(backedUp)
+        assertTrue(!freedUp)
     }
 
     @Test

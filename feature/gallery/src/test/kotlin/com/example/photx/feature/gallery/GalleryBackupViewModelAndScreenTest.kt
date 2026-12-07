@@ -3,6 +3,7 @@ package com.example.photx.feature.gallery
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,6 +23,7 @@ import com.example.photx.core.domain.gallery.ActiveUploadRegistry
 import com.example.photx.core.domain.gallery.ActiveUploadSnapshot
 import com.example.photx.core.domain.gallery.BackupExecutionState
 import com.example.photx.core.domain.gallery.BackupStatusCounts
+import com.example.photx.core.domain.gallery.DeviceFolderSummary
 import com.example.photx.core.domain.gallery.FreeUpSpaceSummary
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.GalleryReconcileSummary
@@ -286,6 +288,43 @@ class GalleryBackupViewModelAndScreenTest {
             assertEquals(listOf("content://media/s1"), vm.uiState.value.pendingDeleteUris)
             collectJob.cancel()
         }
+
+    @Test
+    fun `given camera album detail_when backup switch toggled_then confirms enable and toggles folder`() {
+        val cameraFolder = DeviceFolderSummary(
+            folderId = "external_primary:1",
+            displayName = "Camera",
+            relativePath = "DCIM/Camera",
+            volumeName = "external_primary",
+            autoBackupEnabled = false,
+            totalCount = 13,
+            backedUpCount = 10,
+            queuedOrUploadingCount = 0,
+            eligibleLocalCount = 3,
+            coverThumbPath = null,
+            coverLocalUri = null
+        )
+        assertEquals(cameraFolder, resolveFolderForAlbum(GalleryAlbumId.CAMERA, listOf(cameraFolder)))
+
+        var toggledPair: Pair<String, Boolean>? = null
+        composeRule.setContent {
+            PhotxTheme {
+                AlbumDetailScreen(
+                    title = "Camera",
+                    items = listOf(media("c1", SyncState.LOCAL_ONLY, "content://media/c1")),
+                    onBack = {},
+                    onOpenMedia = {},
+                    backupFolder = cameraFolder,
+                    onToggleFolderBackup = { id, enabled -> toggledPair = id to enabled }
+                )
+            }
+        }
+        composeRule.onNodeWithText("Backup").assertIsDisplayed()
+        composeRule.onNode(isToggleable()).performClick()
+        composeRule.onNodeWithText("Back up Camera?").assertIsDisplayed()
+        composeRule.onNodeWithText("Turn on").performClick()
+        assertEquals("external_primary:1" to true, toggledPair)
+    }
 
     private fun createViewModel(
         repo: FakeGalleryRepository,

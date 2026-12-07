@@ -1,5 +1,8 @@
 package com.example.photx.core.ui
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
@@ -54,6 +58,7 @@ private val VIDEO_BADGE_VERTICAL_PADDING = 2.dp
 private val VIDEO_PLAY_ICON_SIZE = 12.dp
 private val PLACEHOLDER_ICON_SIZE = 24.dp
 private const val SELECTED_SCRIM_ALPHA = 0.25f
+private const val SELECTED_TILE_SCALE = 0.92f
 private const val MILLIS_PER_SECOND = 1000L
 private const val SECONDS_PER_MINUTE = 60L
 
@@ -87,6 +92,11 @@ public fun PhotxPhotoThumbnailTile(
 ) {
     val colors = PhotxTheme.colorScheme
     val tileShape = RoundedCornerShape(PhotxTheme.radii.gridTile)
+    val tileScale by animateFloatAsState(
+        targetValue = if (isSelected) SELECTED_TILE_SCALE else 1f,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        label = "tileSelectionScale"
+    )
 
     val selectionBorder = if (isSelected) {
         Modifier.border(width = SELECTION_BORDER_WIDTH, color = colors.primary, shape = tileShape)
@@ -97,6 +107,11 @@ public fun PhotxPhotoThumbnailTile(
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .graphicsLayer {
+                scaleX = tileScale
+                scaleY = tileScale
+            }
+            .photxSharedMediaElement(item.id)
             .clip(tileShape)
             .background(colors.surfaceContainerHigh)
             .then(selectionBorder)

@@ -16,14 +16,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.photx.core.designsystem.PhotxTheme
+import com.example.photx.core.domain.gallery.DeviceFolderSummary
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.ui.PhotxAlbumCard
 import com.example.photx.core.ui.PhotxAlbumCardUiModel
@@ -112,13 +118,17 @@ public fun AlbumDetailRoute(
     viewModel: GalleryViewModel = hiltViewModel()
 ) {
     val recentItems by viewModel.recentItems.collectAsStateWithLifecycle()
+    val deviceFolders by viewModel.deviceFolders.collectAsStateWithLifecycle()
     val filtered = filterItemsForAlbum(recentItems, albumId)
+    val backupFolder = resolveFolderForAlbum(albumId, deviceFolders)
 
     AlbumDetailScreen(
         title = albumId.title,
         items = filtered,
         onBack = onBack,
         onOpenMedia = onOpenMedia,
+        backupFolder = backupFolder,
+        onToggleFolderBackup = viewModel::toggleFolderAutoBackup,
         modifier = modifier
     )
 }
@@ -129,10 +139,24 @@ public fun AlbumDetailScreen(
     items: List<GalleryMediaItem>,
     onBack: () -> Unit,
     onOpenMedia: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backupFolder: DeviceFolderSummary? = null,
+    onToggleFolderBackup: (folderId: String, enabled: Boolean) -> Unit = { _, _ -> }
 ) {
     val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
+    var pendingEnableFolder by remember { mutableStateOf<DeviceFolderSummary?>(null) }
+
+    pendingEnableFolder?.let { folder ->
+        EnableFolderBackupDialog(
+            folder = folder,
+            onConfirm = {
+                onToggleFolderBackup(folder.folderId, true)
+                pendingEnableFolder = null
+            },
+            onDismiss = { pendingEnableFolder = null }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -140,25 +164,16 @@ public fun AlbumDetailScreen(
             .background(colors.background)
             .statusBarsPadding()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spacing.xs, vertical = spacing.xs),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back to albums",
-                    tint = colors.onBackground
-                )
+        AlbumDetailTopBar(
+            title = title,
+            backupFolder = backupFolder,
+            onBack = onBack,
+            onToggleBackup = { enabled ->
+                backupFolder?.let { folder ->
+                    if (enabled) pendingEnableFolder = folder else onToggleFolderBackup(folder.folderId, false)
+                }
             }
-            Text(
-                text = title,
-                style = PhotxTheme.typography.titleLarge,
-                color = colors.onBackground
-            )
-        }
+        )
 
         if (items.isEmpty()) {
             PhotxEmptyState(
@@ -182,3 +197,65 @@ public fun AlbumDetailScreen(
         }
     }
 }
+
+@Composable
+private fun AlbumDetailTopBar(
+    title: String,
+    backupFolder: DeviceFolderSummary?,
+    onBack: () -> Unit,
+    onToggleBackup: (Boolean) -> Unit
+) {
+    val colors = PhotxTheme.colorScheme
+    val spacing = PhotxTheme.spacing
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = spacing.xs, vertical = spacing.xs),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back to albums",
+                    tint = colors.onBackground
+                )
+            }
+            Text(
+                text = title,
+                style = PhotxTheme.typography.titleLarge,
+                color = colors.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (backupFolder != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.xs),
+                modifier = Modifier.padding(end = spacing.sm)
+            ) {
+                Text(
+                    text = "Backup",
+                    style = PhotxTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant
+                )
+                Switch(
+                    checked = backupFolder.autoBackupEnabled,
+                    onCheckedChange = onToggleBackup
+                )
+            }
+        }
+    }
+}
+
+internal fun resolveFolderForAlbum(albumId: GalleryAlbumId, folders: List<DeviceFolderSummary>): DeviceFolderSummary? =
+    when (albumId) {
+        GalleryAlbumId.CAMERA -> folders.firstOrNull {
+            it.relativePath.equals("DCIM/Camera", ignoreCase = true) ||
+                it.displayName.equals("Camera", ignoreCase = true)
+        }
+
+        else -> null
+    }
