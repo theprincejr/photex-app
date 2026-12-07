@@ -37,6 +37,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.GalleryMediaItem
+import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
 import java.io.File
 
@@ -50,6 +51,7 @@ internal fun ViewerBottomActionBar(
     errorMessage: String?,
     onBackupItem: () -> Unit,
     onFreeUpItem: () -> Unit,
+    onLoadFullRes: () -> Unit,
     onRestoreToDevice: () -> Unit
 ) {
     val context = LocalContext.current
@@ -64,6 +66,10 @@ internal fun ViewerBottomActionBar(
         errorMessage = errorMessage
     )
     val canShare = item.localUri != null || cloudOriginalState is CloudOriginalUiState.Ready
+    val showLoadFullRes = item.syncState == SyncState.CLOUD_ONLY &&
+        item.mediaType == MediaType.IMAGE &&
+        cloudOriginalState is CloudOriginalUiState.Idle &&
+        restoreState !is CloudRestoreUiState.Restoring
 
     Column(
         modifier = Modifier
@@ -75,28 +81,22 @@ internal fun ViewerBottomActionBar(
         if (notice != null) {
             ActionNoticePill(notice = notice)
             Spacer(modifier = Modifier.height(spacing.sm))
+        } else if (showLoadFullRes) {
+            LoadFullResPill(sizeBytes = item.sizeBytes, onClick = onLoadFullRes)
+            Spacer(modifier = Modifier.height(spacing.sm))
         }
 
         Surface(shape = CircleShape, color = PhotxTheme.glass.scrimContainer) {
-            Row(
-                modifier = Modifier.padding(horizontal = spacing.sm, vertical = spacing.xs),
-                horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ViewerShareButton(
-                    enabled = canShare,
-                    onClick = { shareMediaItem(context, item, cloudOriginalState) }
-                )
-
-                ViewerPrimarySyncButton(
-                    syncState = item.syncState,
-                    restoreState = restoreState,
-                    isVerifyingFreeUp = isVerifyingFreeUp,
-                    onBackupItem = onBackupItem,
-                    onRequestFreeUp = { showFreeUpConfirm = true },
-                    onRestoreToDevice = onRestoreToDevice
-                )
-            }
+            ViewerBottomActionRow(
+                item = item,
+                restoreState = restoreState,
+                isVerifyingFreeUp = isVerifyingFreeUp,
+                canShare = canShare,
+                onShare = { shareMediaItem(context, item, cloudOriginalState) },
+                onBackupItem = onBackupItem,
+                onRequestFreeUp = { showFreeUpConfirm = true },
+                onRestoreToDevice = onRestoreToDevice
+            )
         }
     }
 
@@ -108,6 +108,53 @@ internal fun ViewerBottomActionBar(
                 showFreeUpConfirm = false
                 onFreeUpItem()
             }
+        )
+    }
+}
+
+@Composable
+private fun ViewerBottomActionRow(
+    item: GalleryMediaItem,
+    restoreState: CloudRestoreUiState,
+    isVerifyingFreeUp: Boolean,
+    canShare: Boolean,
+    onShare: () -> Unit,
+    onBackupItem: () -> Unit,
+    onRequestFreeUp: () -> Unit,
+    onRestoreToDevice: () -> Unit
+) {
+    val spacing = PhotxTheme.spacing
+    Row(
+        modifier = Modifier.padding(horizontal = spacing.sm, vertical = spacing.xs),
+        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        ViewerShareButton(enabled = canShare, onClick = onShare)
+        ViewerPrimarySyncButton(
+            syncState = item.syncState,
+            restoreState = restoreState,
+            isVerifyingFreeUp = isVerifyingFreeUp,
+            onBackupItem = onBackupItem,
+            onRequestFreeUp = onRequestFreeUp,
+            onRestoreToDevice = onRestoreToDevice
+        )
+    }
+}
+
+@Composable
+private fun LoadFullResPill(sizeBytes: Long, onClick: () -> Unit) {
+    val spacing = PhotxTheme.spacing
+    val sizeSuffix = if (sizeBytes > 0L) " (${formatBytes(sizeBytes)})" else ""
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = PhotxTheme.glass.scrimContainer
+    ) {
+        Text(
+            text = "Load Full Res$sizeSuffix",
+            style = PhotxTheme.typography.labelMedium,
+            color = PhotxTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.xs)
         )
     }
 }

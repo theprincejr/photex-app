@@ -138,6 +138,7 @@ public fun MediaViewerRoute(
     MediaViewerScreen(
         uiState = uiState,
         onBack = onBack,
+        onEnsureCloudThumbnail = viewModel::ensureCloudThumbnail,
         onEnsureCloudOriginal = { id -> viewModel.ensureCloudOriginalLoaded(id) },
         onRetryCloudOriginal = { id -> viewModel.ensureCloudOriginalLoaded(id, forceRetry = true) },
         onRestoreToDevice = viewModel::restoreToDevice,
@@ -156,6 +157,7 @@ public fun MediaViewerScreen(
     uiState: MediaViewerUiState,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onEnsureCloudThumbnail: (String) -> Unit = {},
     onEnsureCloudOriginal: (String) -> Unit = {},
     onRetryCloudOriginal: (String) -> Unit = {},
     onRestoreToDevice: (String) -> Unit = {},
@@ -193,6 +195,7 @@ public fun MediaViewerScreen(
                 showInfoSheet = showInfoSheet,
                 onToggleControls = { showControls = !showControls },
                 onShowInfoChange = { showInfoSheet = it },
+                onEnsureCloudThumbnail = onEnsureCloudThumbnail,
                 onEnsureCloudOriginal = onEnsureCloudOriginal,
                 onRetryCloudOriginal = onRetryCloudOriginal,
                 onRestoreToDevice = onRestoreToDevice,
@@ -212,6 +215,7 @@ private fun ViewerPagerContent(
     showInfoSheet: Boolean,
     onToggleControls: () -> Unit,
     onShowInfoChange: (Boolean) -> Unit,
+    onEnsureCloudThumbnail: (String) -> Unit,
     onEnsureCloudOriginal: (String) -> Unit,
     onRetryCloudOriginal: (String) -> Unit,
     onRestoreToDevice: (String) -> Unit,
@@ -225,8 +229,6 @@ private fun ViewerPagerContent(
         pageCount = { items.size }
     )
     val currentItem = items[pagerState.currentPage]
-    val currentCloudState = uiState.cloudOriginalStates[currentItem.id] ?: CloudOriginalUiState.Idle
-    val currentRestoreState = uiState.restoreStates[currentItem.id] ?: CloudRestoreUiState.Idle
     val dragOffsetY = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
     val dismissThresholdPx = with(LocalDensity.current) { DRAG_DISMISS_THRESHOLD_DP.dp.toPx() }
@@ -234,9 +236,12 @@ private fun ViewerPagerContent(
     val dragScale = (1f - (abs(dragOffsetY.value) / DRAG_SCALE_DAMPING_PX)).coerceIn(0.84f, 1f)
     val controlsVisible = showControls && abs(dragOffsetY.value) <= DRAG_HIDE_CONTROLS_THRESHOLD_PX
 
-    LaunchedEffect(currentItem.id, currentItem.syncState, currentItem.mediaType) {
-        if (currentItem.syncState == SyncState.CLOUD_ONLY && currentItem.mediaType == MediaType.IMAGE) {
-            onEnsureCloudOriginal(currentItem.id)
+    LaunchedEffect(currentItem.id, currentItem.syncState, currentItem.mediaType, currentItem.localThumbPath) {
+        if (currentItem.syncState == SyncState.CLOUD_ONLY &&
+            currentItem.mediaType == MediaType.IMAGE &&
+            currentItem.localThumbPath.isNullOrBlank()
+        ) {
+            onEnsureCloudThumbnail(currentItem.id)
         }
     }
 
@@ -271,6 +276,7 @@ private fun ViewerPagerContent(
             onShowInfoChange = onShowInfoChange,
             onBackupItem = onBackupItem,
             onFreeUpItem = onFreeUpItem,
+            onEnsureCloudOriginal = onEnsureCloudOriginal,
             onRestoreToDevice = onRestoreToDevice,
             onBack = onBack
         )
@@ -287,6 +293,7 @@ private fun BoxScope.ViewerOverlayBars(
     onShowInfoChange: (Boolean) -> Unit,
     onBackupItem: (String) -> Unit,
     onFreeUpItem: (String) -> Unit,
+    onEnsureCloudOriginal: (String) -> Unit,
     onRestoreToDevice: (String) -> Unit,
     onBack: () -> Unit
 ) {
@@ -313,6 +320,7 @@ private fun BoxScope.ViewerOverlayBars(
             errorMessage = uiState.actionErrorMessage,
             onBackupItem = { onBackupItem(currentItem.id) },
             onFreeUpItem = { onFreeUpItem(currentItem.id) },
+            onLoadFullRes = { onEnsureCloudOriginal(currentItem.id) },
             onRestoreToDevice = { onRestoreToDevice(currentItem.id) }
         )
     }
@@ -452,7 +460,20 @@ private fun ZoomableImageContent(
     onDecodeStateChange: (ImageDecodeState) -> Unit,
     onRetry: () -> Unit
 ) {
+    val thumbFile = item.localThumbPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
     if (verifiedOriginalModel == null) {
+        if (cloudOriginalState is CloudOriginalUiState.Idle && thumbFile != null) {
+            ZoomableAsyncImage(
+                model = thumbFile,
+                contentDescription = item.fileName,
+                scale = scale,
+                offset = offset,
+                onLoading = {},
+                onSuccess = { onDecodeStateChange(ImageDecodeState.Success) },
+                onError = {}
+            )
+            return
+        }
         val effectiveState = if (cloudOriginalState is CloudOriginalUiState.Ready) {
             CloudOriginalUiState.Failed("Cached original file is unavailable.", isIntegrityError = false)
         } else {
@@ -460,6 +481,17 @@ private fun ZoomableImageContent(
         }
         CloudPreviewPlaceholder(item.localThumbPath, effectiveState, onRetry)
         return
+    }
+    if (decodeState is ImageDecodeState.Loading && thumbFile != null) {
+        ZoomableAsyncImage(
+            model = thumbFile,
+            contentDescription = item.fileName,
+            scale = scale,
+            offset = offset,
+            onLoading = {},
+            onSuccess = {},
+            onError = {}
+        )
     }
     ZoomableAsyncImage(
         model = verifiedOriginalModel,
@@ -470,17 +502,8 @@ private fun ZoomableImageContent(
         onSuccess = { onDecodeStateChange(ImageDecodeState.Success) },
         onError = { msg -> onDecodeStateChange(ImageDecodeState.Failed(msg)) }
     )
-    when (decodeState) {
-        is ImageDecodeState.Loading -> CloudPreviewPlaceholder(
-            localThumbPath = item.localThumbPath,
-            cloudOriginalState = CloudOriginalUiState.Downloading(),
-            onRetry = onRetry
-        )
-
-        is ImageDecodeState.Failed -> DecodeErrorOverlay(message = decodeState.message, onRetry = onRetry)
-
-        ImageDecodeState.Idle,
-        ImageDecodeState.Success -> Unit
+    if (decodeState is ImageDecodeState.Failed) {
+        DecodeErrorOverlay(message = decodeState.message, onRetry = onRetry)
     }
 }
 
@@ -767,7 +790,7 @@ private fun MetadataRow(label: String, value: String) {
     }
 }
 
-private fun formatBytes(bytes: Long): String = when {
+internal fun formatBytes(bytes: Long): String = when {
     bytes >= BYTES_PER_MB -> String.format(Locale.US, "%.2f MB", bytes / BYTES_PER_MB)
     bytes >= BYTES_PER_KB -> String.format(Locale.US, "%.1f KB", bytes / BYTES_PER_KB)
     else -> "$bytes B"

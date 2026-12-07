@@ -247,6 +247,29 @@ class CloudViewerViewModelAndScreenTest {
     }
 
     @Test
+    fun `given cloud only idle item_when rendered_then does not auto download and shows Load Full Res pill`() {
+        val item = cloudItem()
+        var fullResRequested = false
+        composeRule.setContent {
+            PhotxTheme {
+                MediaViewerScreen(
+                    uiState = MediaViewerUiState(
+                        items = listOf(item),
+                        initialIndex = 0,
+                        isLoading = false
+                    ),
+                    onBack = {},
+                    onEnsureCloudOriginal = { fullResRequested = true }
+                )
+            }
+        }
+        assertTrue(!fullResRequested)
+        composeRule.onNodeWithText("Load Full Res (4.0 KB)").assertIsDisplayed()
+        composeRule.onNodeWithText("Load Full Res (4.0 KB)").performClick()
+        assertTrue(fullResRequested)
+    }
+
+    @Test
     fun `given missing ready file on disk_when rendered_then shows retry overlay instead of black screen`() {
         val item = cloudItem()
         var retried = false

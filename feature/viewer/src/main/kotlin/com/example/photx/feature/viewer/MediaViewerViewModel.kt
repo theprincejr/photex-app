@@ -119,6 +119,15 @@ public class MediaViewerViewModel @Inject constructor(
         initialValue = MediaViewerUiState()
     )
 
+    public fun ensureCloudThumbnail(itemId: String) {
+        viewModelScope.launch {
+            galleryRepository.ensureCloudThumbnail(itemId)
+            if (fallbackItem.value?.id == itemId) {
+                fallbackItem.value = galleryRepository.getMediaById(itemId)
+            }
+        }
+    }
+
     public fun ensureCloudOriginalLoaded(itemId: String, forceRetry: Boolean = false) {
         val current = cloudOriginalStates.value[itemId]
         if (!forceRetry && (current is CloudOriginalUiState.Downloading || current is CloudOriginalUiState.Ready)) {
