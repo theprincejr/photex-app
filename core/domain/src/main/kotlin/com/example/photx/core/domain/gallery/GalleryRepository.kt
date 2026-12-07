@@ -54,6 +54,11 @@ public data class BackupStatusCounts(
 )
 
 /**
+ * Aggregate count and reclaimable byte size of `SYNCED` local items eligible for Free Up Space.
+ */
+public data class FreeUpSpaceSummary(public val itemCount: Int = 0, public val totalBytes: Long = 0L)
+
+/**
  * Extensible folder filter defining which MediaStore relative paths are scanned.
  * An empty [relativePathPrefixes] set ([ALL]) scans all accessible device media folders.
  */
@@ -97,6 +102,9 @@ public interface GalleryRepository {
 
     /** Emits live Room synchronization and reconciliation counts across all indexed media. */
     public fun observeBackupStatusCounts(): Flow<BackupStatusCounts> = flowOf(BackupStatusCounts())
+
+    /** Emits live count and total bytes of `SYNCED` local items eligible for Free Up Space. */
+    public fun observeFreeUpSpaceSummary(): Flow<FreeUpSpaceSummary> = flowOf(FreeUpSpaceSummary())
 
     /** Emits discovered device media folders along with backup counts and auto-backup toggle state. */
     public fun observeDeviceFolders(): Flow<List<DeviceFolderSummary>> = flowOf(emptyList())
@@ -157,6 +165,14 @@ public interface GalleryRepository {
     /** Verifies local Room backup metadata AND live Telegram Saved Messages copy before user deletion. */
     public suspend fun verifyRemoteBackupForDeletion(id: String): Outcome<TelegramConfirmedBackup, AppError> =
         Outcome.Failure(AppError.Io("Remote backup verification unavailable."))
+
+    /**
+     * Verifies all `SYNCED` local items against Telegram Saved Messages and returns their local URIs
+     * for consented `MediaStore.createDeleteRequest` removal.
+     */
+    public suspend fun prepareFreeUpSpace(
+        onProgress: (checkedCount: Int, totalCount: Int) -> Unit = { _, _ -> }
+    ): Outcome<List<String>, AppError> = Outcome.Failure(AppError.Io("Free up space unavailable."))
 
     /**
      * Recovers interrupted [com.example.photx.core.model.SyncState.UPLOADING] records only after

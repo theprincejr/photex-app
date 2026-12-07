@@ -296,6 +296,20 @@ public abstract class SyncStateDao {
     public abstract suspend fun revertDisabledFolderAutoItem(id: String): Int
 
     /**
+     * Re-queues all eligible `FAILED` items that still have a local URI and are not awaiting
+     * uncertain-upload reconciliation.
+     */
+    @Query(
+        "UPDATE media_items " +
+            "SET sync_state = 'QUEUED' " +
+            "WHERE sync_state = 'FAILED' " +
+            "AND local_uri IS NOT NULL " +
+            "AND dedup_canonical_id IS NULL " +
+            "AND upload_attempt_uncertain = 0"
+    )
+    public abstract suspend fun retryAllFailedBackups(): Int
+
+    /**
      * Atomically validates the transition to [SyncState.SYNCED], enforces canonical SHA-256
      * backup uniqueness, and stores the verified digest alongside the Telegram Saved Messages ref.
      */

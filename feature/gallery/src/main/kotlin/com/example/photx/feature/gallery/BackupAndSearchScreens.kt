@@ -34,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.photx.core.designsystem.PhotxTheme
-import com.example.photx.core.domain.gallery.BackupExecutionState
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.model.SyncState
 import com.example.photx.core.ui.PhotxBadgeDisplayMode
@@ -58,6 +57,10 @@ public fun BackupRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val folders by viewModel.deviceFolders.collectAsStateWithLifecycle()
+    VerifiedDeleteRequestEffect(
+        pendingDeleteUris = uiState.pendingDeleteUris,
+        onResult = viewModel::onLocalDeletionResult
+    )
     BackupScreen(
         uiState = uiState,
         enabledFolderCount = folders.count { it.autoBackupEnabled },
@@ -66,6 +69,12 @@ public fun BackupRoute(
         onRetryScan = onRetryScan,
         onDiscoverCloudMedia = viewModel::discoverCloudMedia,
         onOpenDeviceFolders = onOpenDeviceFolders,
+        onPauseBackup = viewModel::pauseBackup,
+        onResumeBackup = viewModel::resumeBackup,
+        onRetryFailedBackups = viewModel::retryFailedBackups,
+        onSetWifiOnly = viewModel::setWifiOnly,
+        onSetChargingOnly = viewModel::setChargingOnly,
+        onFreeUpSpace = viewModel::requestFreeUpAllSpace,
         modifier = modifier
     )
 }
@@ -79,7 +88,13 @@ public fun BackupScreen(
     enabledFolderCount: Int = 0,
     totalFolderCount: Int = 0,
     onDiscoverCloudMedia: () -> Unit = {},
-    onOpenDeviceFolders: () -> Unit = {}
+    onOpenDeviceFolders: () -> Unit = {},
+    onPauseBackup: () -> Unit = {},
+    onResumeBackup: () -> Unit = {},
+    onRetryFailedBackups: () -> Unit = {},
+    onSetWifiOnly: (Boolean) -> Unit = {},
+    onSetChargingOnly: (Boolean) -> Unit = {},
+    onFreeUpSpace: () -> Unit = {}
 ) {
     val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
@@ -110,30 +125,31 @@ public fun BackupScreen(
                     message = "Index local photos first, then select items in Photos to queue a backup."
                 )
             }
-            item {
-                DeviceFoldersEntryCard(
-                    enabledFolderCount = enabledFolderCount,
-                    totalFolderCount = totalFolderCount,
-                    onOpenDeviceFolders = onOpenDeviceFolders
-                )
-            }
         } else {
             item { BackupCountsCard(summary = summary) }
+        }
+        item {
+            DeviceFoldersEntryCard(
+                enabledFolderCount = enabledFolderCount,
+                totalFolderCount = totalFolderCount,
+                onOpenDeviceFolders = onOpenDeviceFolders
+            )
+        }
+        backupControlItems(
+            uiState = uiState,
+            onPauseBackup = onPauseBackup,
+            onResumeBackup = onResumeBackup,
+            onRetryFailedBackups = onRetryFailedBackups,
+            onSetWifiOnly = onSetWifiOnly,
+            onSetChargingOnly = onSetChargingOnly,
+            onFreeUpSpace = onFreeUpSpace
+        )
+        if (summary.totalCount > 0 && !summary.hasAnyBackupActivity) {
             item {
-                DeviceFoldersEntryCard(
-                    enabledFolderCount = enabledFolderCount,
-                    totalFolderCount = totalFolderCount,
-                    onOpenDeviceFolders = onOpenDeviceFolders
+                PhotxEmptyState(
+                    title = "No backups queued yet",
+                    message = "Open Photos, tap Select, choose local media, and tap Back Up to start."
                 )
-            }
-            item { BackupExecutionStatusCard(executionState = uiState.backupExecutionState) }
-            if (!summary.hasAnyBackupActivity) {
-                item {
-                    PhotxEmptyState(
-                        title = "No backups queued yet",
-                        message = "Open Photos, tap Select, choose local media, and tap Back Up to start."
-                    )
-                }
             }
         }
     }
@@ -232,73 +248,6 @@ private fun DeviceFoldersEntryCard(enabledFolderCount: Int, totalFolderCount: In
         }
     }
 }
-
-@Composable
-private fun BackupExecutionStatusCard(executionState: BackupExecutionState) {
-    val colors = PhotxTheme.colorScheme
-    val spacing = PhotxTheme.spacing
-    val visuals = when (executionState) {
-        is BackupExecutionState.Idle -> ExecutionCardVisuals(
-            title = "Engine Idle",
-            detail = "No active background upload scheduled.",
-            container = colors.surface,
-            content = colors.onSurface
-        )
-
-        is BackupExecutionState.Queued -> ExecutionCardVisuals(
-            title = "Backup Queued",
-            detail = "Waiting for network constraints to start sequential upload.",
-            container = colors.surfaceVariant,
-            content = colors.onSurface
-        )
-
-        is BackupExecutionState.Running -> ExecutionCardVisuals(
-            title = "Backup Running",
-            detail = executionState.activeMediaId?.let {
-                "Uploading 1 file sequentially (item $it)."
-            } ?: "Uploading queued media sequentially (1 file at a time).",
-            container = colors.surfaceVariant,
-            content = colors.onSurface
-        )
-
-        is BackupExecutionState.WaitingForReconciliation -> ExecutionCardVisuals(
-            title = "Waiting for Reconciliation",
-            detail = "${executionState.uncertainMediaIds.size} uncertain upload(s) must be verified in " +
-                "Saved Messages before any new upload can run.",
-            container = colors.surfaceVariant,
-            content = colors.primary
-        )
-
-        is BackupExecutionState.Failed -> ExecutionCardVisuals(
-            title = "Backup Attention Needed",
-            detail = executionState.reason ?: "One or more uploads failed before completion.",
-            container = colors.errorContainer,
-            content = colors.onErrorContainer
-        )
-
-        is BackupExecutionState.Completed -> ExecutionCardVisuals(
-            title = "Backup Completed",
-            detail = "All queued uploads finished.",
-            container = colors.surface,
-            content = colors.onSurface
-        )
-    }
-
-    Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = visuals.container) {
-        Column(modifier = Modifier.fillMaxWidth().padding(spacing.md)) {
-            Text(text = visuals.title, style = PhotxTheme.typography.titleMedium, color = visuals.content)
-            Spacer(modifier = Modifier.height(spacing.xs))
-            Text(text = visuals.detail, style = PhotxTheme.typography.bodyMedium, color = visuals.content)
-        }
-    }
-}
-
-private data class ExecutionCardVisuals(
-    val title: String,
-    val detail: String,
-    val container: androidx.compose.ui.graphics.Color,
-    val content: androidx.compose.ui.graphics.Color
-)
 
 @Composable
 private fun BackupCountsCard(summary: BackupSummaryUiState) {

@@ -28,6 +28,7 @@ import com.example.photx.core.domain.gallery.CloudDiscoverySummary
 import com.example.photx.core.domain.gallery.CloudOriginalResolution
 import com.example.photx.core.domain.gallery.DeviceFolderSummary
 import com.example.photx.core.domain.gallery.FolderToggleResult
+import com.example.photx.core.domain.gallery.FreeUpSpaceSummary
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.GalleryReconcileSummary
 import com.example.photx.core.domain.gallery.GalleryRepository
@@ -87,6 +88,11 @@ internal class DefaultGalleryRepository(
                 failedCount = counts.failedCount,
                 waitingForReconciliationCount = counts.waitingForReconciliationCount
             )
+        }
+
+    override fun observeFreeUpSpaceSummary(): Flow<FreeUpSpaceSummary> =
+        mediaDao.observeFreeUpSpaceSummary().map { tuple ->
+            FreeUpSpaceSummary(itemCount = tuple.itemCount, totalBytes = tuple.totalBytes)
         }
 
     override fun observeRecentMedia(limit: Int): Flow<List<GalleryMediaItem>> =
@@ -813,6 +819,34 @@ internal class DefaultGalleryRepository(
                 is TelegramReconciliationResult.Failed -> Outcome.Failure(recon.error)
             }
         }
+
+    override suspend fun prepareFreeUpSpace(
+        onProgress: (checkedCount: Int, totalCount: Int) -> Unit
+    ): Outcome<List<String>, AppError> = withContext(dispatcherProvider.io) {
+        val eligibleItems = mediaDao.findFreeUpEligibleItems()
+        if (eligibleItems.isEmpty()) {
+            return@withContext Outcome.Failure(AppError.Validation("No backed-up local items to free up."))
+        }
+        val verifiedUris = mutableListOf<String>()
+        var firstFailure: AppError? = null
+        eligibleItems.forEachIndexed { index, item ->
+            val uri = item.localUri
+            if (uri != null) {
+                when (val verified = verifyRemoteBackupForDeletion(item.id)) {
+                    is Outcome.Success -> verifiedUris.add(uri)
+                    is Outcome.Failure -> if (firstFailure == null) firstFailure = verified.error
+                }
+            }
+            onProgress(index + 1, eligibleItems.size)
+        }
+        if (verifiedUris.isEmpty()) {
+            Outcome.Failure(
+                firstFailure ?: AppError.Validation("Backed-up items could not be verified in Telegram Saved Messages.")
+            )
+        } else {
+            Outcome.Success(verifiedUris)
+        }
+    }
 
     private fun MediaItemEntity.extractVerifiedRoomBackup(): VerifiedRoomBackup? {
         val chatId = telegramChatId?.takeIf { it != 0L }

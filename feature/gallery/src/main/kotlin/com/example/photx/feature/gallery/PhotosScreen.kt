@@ -101,22 +101,10 @@ public fun PhotosRoute(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val context = LocalContext.current
-    val deleteLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        viewModel.onLocalDeletionResult(result.resultCode == Activity.RESULT_OK)
-    }
-    LaunchedEffect(uiState.pendingDeleteUris) {
-        val uris = uiState.pendingDeleteUris
-        if (uris.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val intentSender = MediaStore.createDeleteRequest(
-                context.contentResolver,
-                uris.map(Uri::parse)
-            ).intentSender
-            deleteLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
-        }
-    }
+    VerifiedDeleteRequestEffect(
+        pendingDeleteUris = uiState.pendingDeleteUris,
+        onResult = viewModel::onLocalDeletionResult
+    )
 
     BackHandler(enabled = uiState.isSelectionMode) {
         viewModel.clearSelection()

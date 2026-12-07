@@ -6,6 +6,7 @@ import com.example.photx.core.common.DispatcherProvider
 import com.example.photx.core.data.DefaultGalleryRepository
 import com.example.photx.core.data.GalleryPagingRepository
 import com.example.photx.core.data.RoomGalleryPagingRepository
+import com.example.photx.core.data.backup.SharedPreferencesBackupPreferencesRepository
 import com.example.photx.core.data.backup.WorkManagerActiveUploadRegistry
 import com.example.photx.core.data.backup.WorkManagerBackupScheduler
 import com.example.photx.core.database.BackupLeaseDao
@@ -13,6 +14,7 @@ import com.example.photx.core.database.FolderBackupDao
 import com.example.photx.core.database.MediaDao
 import com.example.photx.core.database.SyncStateDao
 import com.example.photx.core.database.di.PhotxMediaDaos
+import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.backup.BackupScheduler
 import com.example.photx.core.domain.backup.TelegramBackupGateway
 import com.example.photx.core.domain.gallery.ActiveUploadRegistry
@@ -41,16 +43,23 @@ public object DataModule {
 
     @Provides
     @Singleton
+    public fun provideBackupPreferencesRepository(@ApplicationContext context: Context): BackupPreferencesRepository =
+        SharedPreferencesBackupPreferencesRepository(context)
+
+    @Provides
+    @Singleton
     public fun provideActiveUploadRegistry(
         workManager: WorkManager,
         backupLeaseDao: BackupLeaseDao,
         syncStateDao: SyncStateDao,
-        dispatcherProvider: DispatcherProvider
+        dispatcherProvider: DispatcherProvider,
+        backupPreferencesRepository: BackupPreferencesRepository
     ): ActiveUploadRegistry = WorkManagerActiveUploadRegistry(
         workManager = workManager,
         backupLeaseDao = backupLeaseDao,
         syncStateDao = syncStateDao,
-        dispatcherProvider = dispatcherProvider
+        dispatcherProvider = dispatcherProvider,
+        backupPreferencesRepository = backupPreferencesRepository
     )
 
     @Provides
@@ -59,12 +68,14 @@ public object DataModule {
         workManager: WorkManager,
         syncStateDao: SyncStateDao,
         backupLeaseDao: BackupLeaseDao,
-        dispatcherProvider: DispatcherProvider
+        dispatcherProvider: DispatcherProvider,
+        backupPreferencesRepository: BackupPreferencesRepository
     ): BackupScheduler = WorkManagerBackupScheduler(
         workManager = workManager,
         syncStateDao = syncStateDao,
         backupLeaseDao = backupLeaseDao,
-        dispatcherProvider = dispatcherProvider
+        dispatcherProvider = dispatcherProvider,
+        backupPreferencesRepository = backupPreferencesRepository
     )
 
     @Provides

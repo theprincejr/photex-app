@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
@@ -136,4 +137,67 @@ class WorkManagerBackupSchedulerAndRegistryTest {
             registry.observeExecutionState().first()
         )
     }
+
+    @Test
+    fun `given preferences and failed item_when pause resume retry and constraints change_then updates workmanager`() =
+        runTest {
+            db.mediaDao().upsertLocalMedia(
+                LocalMediaDiscovery(
+                    id = "f1",
+                    localUri = "content://media/f1",
+                    mediaType = MediaType.IMAGE,
+                    fileName = "f1.jpg",
+                    mimeType = "image/jpeg",
+                    sizeBytes = 100L,
+                    width = 10,
+                    height = 10,
+                    durationMs = 0L,
+                    takenAt = 3L
+                )
+            )
+            db.syncStateDao().transitionSyncState("f1", SyncState.QUEUED)
+            db.syncStateDao().transitionSyncState("f1", SyncState.FAILED)
+
+            val prefsRepo = SharedPreferencesBackupPreferencesRepository(context)
+            prefsRepo.setWifiOnly(true)
+            prefsRepo.setChargingOnly(true)
+            val scheduler = WorkManagerBackupScheduler(
+                workManager = workManager,
+                syncStateDao = db.syncStateDao(),
+                backupLeaseDao = db.backupLeaseDao(),
+                dispatcherProvider = dispatchers,
+                backupPreferencesRepository = prefsRepo
+            )
+            val registry = WorkManagerActiveUploadRegistry(
+                workManager = workManager,
+                backupLeaseDao = db.backupLeaseDao(),
+                syncStateDao = db.syncStateDao(),
+                dispatcherProvider = dispatchers,
+                backupPreferencesRepository = prefsRepo
+            )
+
+            assertEquals(1, scheduler.retryFailedBackups())
+            assertEquals(SyncState.QUEUED, db.mediaDao().getById("f1")?.syncState)
+
+            val enqueued = workManager.getWorkInfosForUniqueWork(
+                WorkManagerBackupScheduler.UNIQUE_BACKUP_WORK_NAME
+            ).get()
+            assertEquals(1, enqueued.size)
+            assertEquals(NetworkType.UNMETERED, enqueued.single().constraints.requiredNetworkType)
+            assertTrue(enqueued.single().constraints.requiresCharging())
+
+            scheduler.pauseBackup()
+            assertTrue(prefsRepo.getPreferences().isPaused)
+            assertEquals(BackupExecutionState.Paused, registry.observeExecutionState().first())
+
+            scheduler.resumeBackup()
+            assertEquals(BackupExecutionState.Queued, registry.observeExecutionState().first())
+
+            prefsRepo.setWifiOnly(false)
+            scheduler.refreshConstraints()
+            val updated = workManager.getWorkInfosForUniqueWork(
+                WorkManagerBackupScheduler.UNIQUE_BACKUP_WORK_NAME
+            ).get()
+            assertEquals(NetworkType.CONNECTED, updated.single().constraints.requiredNetworkType)
+        }
 }

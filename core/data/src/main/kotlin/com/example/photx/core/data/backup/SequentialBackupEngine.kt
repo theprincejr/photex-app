@@ -7,6 +7,7 @@ import com.example.photx.core.database.MediaItemEntity
 import com.example.photx.core.database.MediaStateMutationResult
 import com.example.photx.core.database.SyncStateDao
 import com.example.photx.core.database.TelegramBackupRef
+import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.backup.PhotxBackupMetadata
 import com.example.photx.core.domain.backup.TelegramBackupGateway
 import com.example.photx.core.domain.backup.TelegramBackupUploadRequest
@@ -39,7 +40,8 @@ internal class SequentialBackupEngine(
     private val telegramBackupGateway: TelegramBackupGateway,
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
     private val tokenGenerator: () -> String = { UUID.randomUUID().toString() },
-    private val folderBackupDao: FolderBackupDao? = null
+    private val folderBackupDao: FolderBackupDao? = null,
+    private val backupPreferencesRepository: BackupPreferencesRepository? = null
 ) {
     @Inject
     constructor(
@@ -47,7 +49,8 @@ internal class SequentialBackupEngine(
         backupLeaseDao: BackupLeaseDao,
         uploadFileStager: UploadFileStager,
         telegramBackupGateway: TelegramBackupGateway,
-        folderBackupDao: FolderBackupDao
+        folderBackupDao: FolderBackupDao,
+        backupPreferencesRepository: BackupPreferencesRepository
     ) : this(
         syncStateDao = syncStateDao,
         backupLeaseDao = backupLeaseDao,
@@ -55,7 +58,8 @@ internal class SequentialBackupEngine(
         telegramBackupGateway = telegramBackupGateway,
         nowMsProvider = { System.currentTimeMillis() },
         tokenGenerator = { UUID.randomUUID().toString() },
-        folderBackupDao = folderBackupDao
+        folderBackupDao = folderBackupDao,
+        backupPreferencesRepository = backupPreferencesRepository
     )
 
     suspend fun runSequentialDrain(workerId: String, tailReschedule: suspend () -> Unit = {}): BackupDrainOutcome {
@@ -88,19 +92,27 @@ internal class SequentialBackupEngine(
         var outcome: BackupDrainOutcome = BackupDrainOutcome.Drained
         try {
             uploadFileStager.sweepOrphanedStagingFiles(nowMs = nowMsProvider())
-            var nextItem = syncStateDao.findNextQueued()
-            while (nextItem != null && outcome is BackupDrainOutcome.Drained) {
+            var nextItem = if (isBackupPaused()) null else syncStateDao.findNextQueued()
+            while (nextItem != null && outcome is BackupDrainOutcome.Drained && !isBackupPaused()) {
                 outcome = processSingleQueuedItem(workerId, fencingToken, nextItem)
-                nextItem = if (outcome is BackupDrainOutcome.Drained) syncStateDao.findNextQueued() else null
+                nextItem = if (outcome is BackupDrainOutcome.Drained && !isBackupPaused()) {
+                    syncStateDao.findNextQueued()
+                } else {
+                    null
+                }
             }
         } finally {
             val remaining = backupLeaseDao.releaseLeaseAndCountQueued(workerId, fencingToken)
-            if (remaining != null && remaining > 0 && outcome !is BackupDrainOutcome.ReconciliationPending) {
+            val hasRemainingWork = remaining != null && remaining > 0
+            val canScheduleTail = outcome !is BackupDrainOutcome.ReconciliationPending && !isBackupPaused()
+            if (hasRemainingWork && canScheduleTail) {
                 tailReschedule()
             }
         }
         return outcome
     }
+
+    private suspend fun isBackupPaused(): Boolean = backupPreferencesRepository?.getPreferences()?.isPaused == true
 
     private suspend fun reconcileUncertainItems(): BackupDrainOutcome? {
         val uncertainItems = syncStateDao.findUncertainUploads()

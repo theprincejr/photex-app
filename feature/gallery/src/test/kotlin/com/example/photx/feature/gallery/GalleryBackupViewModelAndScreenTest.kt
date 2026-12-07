@@ -15,11 +15,14 @@ import com.example.photx.core.data.GalleryPagingRepository
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.auth.AuthRepository
 import com.example.photx.core.domain.auth.AuthState
+import com.example.photx.core.domain.backup.BackupPreferences
+import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.backup.BackupScheduler
 import com.example.photx.core.domain.gallery.ActiveUploadRegistry
 import com.example.photx.core.domain.gallery.ActiveUploadSnapshot
 import com.example.photx.core.domain.gallery.BackupExecutionState
 import com.example.photx.core.domain.gallery.BackupStatusCounts
+import com.example.photx.core.domain.gallery.FreeUpSpaceSummary
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.GalleryReconcileSummary
 import com.example.photx.core.domain.gallery.GalleryRepository
@@ -172,18 +175,123 @@ class GalleryBackupViewModelAndScreenTest {
                 )
             }
         }
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("No backups queued yet"))
-        composeRule.onNodeWithText("Engine Idle").assertIsDisplayed()
-        composeRule.onNodeWithText("No backups queued yet").assertIsDisplayed()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Sign In to Telegram"))
         composeRule.onNodeWithText("Sign In to Telegram").performClick()
         assertTrue(clickedBackup)
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Engine Idle"))
+        composeRule.onNodeWithText("Engine Idle").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("No backups queued yet"))
+        composeRule.onNodeWithText("No backups queued yet").assertIsDisplayed()
     }
+
+    @Test
+    fun `given paused and failed backup_when user taps resume and retry_then invokes callbacks`() {
+        var resumed = false
+        var retried = false
+        var wifiToggled = false
+        var chargingToggled = false
+        composeRule.setContent {
+            PhotxTheme(darkTheme = true) {
+                BackupScreen(
+                    uiState = GalleryUiState(
+                        permissionState = MediaPermissionState.Full,
+                        accountLabel = "@PrinceJr",
+                        totalIndexedCount = 5,
+                        backupSummary = BackupSummaryUiState(totalCount = 5, queuedCount = 2, failedCount = 3),
+                        backupExecutionState = BackupExecutionState.Paused,
+                        backupPreferences = BackupPreferences(wifiOnly = false, chargingOnly = false, isPaused = true)
+                    ),
+                    onOpenAuth = {},
+                    onRetryScan = {},
+                    onResumeBackup = { resumed = true },
+                    onRetryFailedBackups = { retried = true },
+                    onSetWifiOnly = { wifiToggled = it },
+                    onSetChargingOnly = { chargingToggled = it }
+                )
+            }
+        }
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Backup Paused"))
+        composeRule.onNodeWithText("Resume Backup").performClick()
+        composeRule.onNodeWithText("Retry 3 Failed").performClick()
+        assertTrue(resumed)
+        assertTrue(retried)
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Backup settings"))
+        composeRule.onNodeWithText("Wi-Fi only (unmetered)").assertIsDisplayed()
+        composeRule.onNodeWithText("While charging only").assertIsDisplayed()
+        assertFalse(wifiToggled)
+        assertFalse(chargingToggled)
+    }
+
+    @Test
+    fun `given viewmodel controls_when pause resume retry and prefs toggled_then updates scheduler and prefs`() =
+        runTest {
+            val repo = FakeGalleryRepository(listOf(media("f1", SyncState.FAILED, "content://media/1")))
+            val scheduler = FakeBackupScheduler().apply { retryCount = 1 }
+            val registry = FakeActiveUploadRegistry()
+            val prefs = FakeBackupPreferencesRepository()
+            val vm = createViewModel(repo, scheduler, registry, prefs)
+            val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect() }
+
+            vm.pauseBackup()
+            assertTrue(scheduler.pausedCalled)
+            assertEquals("Backup paused.", vm.uiState.value.backupFeedbackMessage)
+
+            vm.resumeBackup()
+            assertTrue(scheduler.resumedCalled)
+            assertEquals("Backup resumed.", vm.uiState.value.backupFeedbackMessage)
+
+            vm.retryFailedBackups()
+            assertEquals("Re-queued 1 failed item(s) for backup.", vm.uiState.value.backupFeedbackMessage)
+
+            vm.setWifiOnly(true)
+            vm.setChargingOnly(true)
+            assertTrue(vm.uiState.value.backupPreferences.wifiOnly)
+            assertTrue(vm.uiState.value.backupPreferences.chargingOnly)
+            assertEquals(2, scheduler.refreshedConstraintsCount)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `given free up space card_when confirmed_then invokes callback and viewmodel populates pendingDeleteUris`() =
+        runTest {
+            var freeUpTriggered = false
+            composeRule.setContent {
+                PhotxTheme(darkTheme = true) {
+                    BackupScreen(
+                        uiState = GalleryUiState(
+                            permissionState = MediaPermissionState.Full,
+                            accountLabel = "@PrinceJr",
+                            totalIndexedCount = 2,
+                            backupSummary = BackupSummaryUiState(totalCount = 2, syncedCount = 2),
+                            freeUpSummary = FreeUpSpaceSummary(itemCount = 2, totalBytes = 5L * 1024L * 1024L)
+                        ),
+                        onOpenAuth = {},
+                        onRetryScan = {},
+                        onFreeUpSpace = { freeUpTriggered = true }
+                    )
+                }
+            }
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Free up 5.0 MB"))
+            composeRule.onNodeWithText("2 backed-up item(s) • 5.0 MB can be freed").assertIsDisplayed()
+            composeRule.onNodeWithText("Free up 5.0 MB").performClick()
+            composeRule.onNodeWithText("Free up 5.0 MB?").assertIsDisplayed()
+            composeRule.onNodeWithText("Free Up").performClick()
+            assertTrue(freeUpTriggered)
+
+            val repo = FakeGalleryRepository(listOf(media("s1", SyncState.SYNCED, "content://media/s1"))).apply {
+                freeUpResult = Outcome.Success(listOf("content://media/s1"))
+            }
+            val vm = createViewModel(repo, FakeBackupScheduler(), FakeActiveUploadRegistry())
+            val collectJob = backgroundScope.launch(testDispatcher) { vm.uiState.collect() }
+            vm.requestFreeUpAllSpace()
+            assertEquals(listOf("content://media/s1"), vm.uiState.value.pendingDeleteUris)
+            collectJob.cancel()
+        }
 
     private fun createViewModel(
         repo: FakeGalleryRepository,
         scheduler: FakeBackupScheduler,
-        registry: FakeActiveUploadRegistry
+        registry: FakeActiveUploadRegistry,
+        prefs: BackupPreferencesRepository = FakeBackupPreferencesRepository()
     ): GalleryViewModel = GalleryViewModel(
         galleryRepository = repo,
         pagingRepository = FakePagingRepository(),
@@ -191,7 +299,8 @@ class GalleryBackupViewModelAndScreenTest {
         refreshLocalMediaUseCase = RefreshLocalMediaUseCase(repo),
         backupScheduler = scheduler,
         activeUploadRegistry = registry,
-        authRepository = FakeAuthRepository()
+        authRepository = FakeAuthRepository(),
+        backupPreferencesRepository = prefs
     )
 
     private fun media(id: String, syncState: SyncState, uri: String?): GalleryMediaItem = GalleryMediaItem(
@@ -212,6 +321,10 @@ class GalleryBackupViewModelAndScreenTest {
     private class FakeBackupScheduler : BackupScheduler {
         val enqueuedBatches = mutableListOf<List<String>>()
         var shouldThrow = false
+        var pausedCalled = false
+        var resumedCalled = false
+        var retryCount = 0
+        var refreshedConstraintsCount = 0
 
         override suspend fun enqueueBackup(mediaIds: List<String>) {
             if (shouldThrow) error("Scheduler offline")
@@ -220,7 +333,39 @@ class GalleryBackupViewModelAndScreenTest {
 
         override suspend fun scheduleSequentialDrain(replaceIfTail: Boolean) = Unit
 
-        override suspend fun pauseBackup() = Unit
+        override suspend fun pauseBackup() {
+            pausedCalled = true
+        }
+
+        override suspend fun resumeBackup() {
+            resumedCalled = true
+        }
+
+        override suspend fun retryFailedBackups(): Int = retryCount
+
+        override suspend fun refreshConstraints() {
+            refreshedConstraintsCount++
+        }
+    }
+
+    private class FakeBackupPreferencesRepository : BackupPreferencesRepository {
+        private val state = MutableStateFlow(BackupPreferences())
+
+        override fun observePreferences(): Flow<BackupPreferences> = state
+
+        override suspend fun getPreferences(): BackupPreferences = state.value
+
+        override suspend fun setWifiOnly(enabled: Boolean) {
+            state.value = state.value.copy(wifiOnly = enabled)
+        }
+
+        override suspend fun setChargingOnly(enabled: Boolean) {
+            state.value = state.value.copy(chargingOnly = enabled)
+        }
+
+        override suspend fun setPaused(paused: Boolean) {
+            state.value = state.value.copy(isPaused = paused)
+        }
     }
 
     private class FakeActiveUploadRegistry : ActiveUploadRegistry {
@@ -234,8 +379,25 @@ class GalleryBackupViewModelAndScreenTest {
 
     private class FakeGalleryRepository(items: List<GalleryMediaItem>) : GalleryRepository {
         private val itemsFlow = MutableStateFlow(items)
+        var freeUpResult: Outcome<List<String>, AppError> = Outcome.Failure(AppError.Validation("None"))
 
         override fun observeTotalCount(): Flow<Int> = MutableStateFlow(itemsFlow.value.size)
+
+        override fun observeFreeUpSpaceSummary(): Flow<FreeUpSpaceSummary> = MutableStateFlow(
+            FreeUpSpaceSummary(
+                itemCount = itemsFlow.value.count { it.syncState == SyncState.SYNCED && it.localUri != null },
+                totalBytes = itemsFlow.value
+                    .filter { it.syncState == SyncState.SYNCED && it.localUri != null }
+                    .sumOf { it.sizeBytes }
+            )
+        )
+
+        override suspend fun prepareFreeUpSpace(
+            onProgress: (checkedCount: Int, totalCount: Int) -> Unit
+        ): Outcome<List<String>, AppError> {
+            onProgress(1, 1)
+            return freeUpResult
+        }
 
         override fun observeBackupStatusCounts(): Flow<BackupStatusCounts> = MutableStateFlow(
             BackupStatusCounts(

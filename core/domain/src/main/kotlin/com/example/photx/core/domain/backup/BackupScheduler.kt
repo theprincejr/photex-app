@@ -21,4 +21,21 @@ public interface BackupScheduler {
      * Cancels queued/running sequential backup scheduling (preserving persisted uncertain markers).
      */
     public suspend fun pauseBackup()
+
+    /**
+     * Clears the paused state and resumes sequential backup scheduling if queued items remain.
+     */
+    public suspend fun resumeBackup() {}
+
+    /**
+     * Re-queues eligible `FAILED` items back to `QUEUED` and schedules sequential backup.
+     *
+     * @return number of failed items re-queued.
+     */
+    public suspend fun retryFailedBackups(): Int = 0
+
+    /**
+     * Re-applies current [BackupPreferences] constraints to any pending queued work.
+     */
+    public suspend fun refreshConstraints() {}
 }

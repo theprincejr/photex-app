@@ -10,6 +10,7 @@ import com.example.photx.core.common.Outcome
 import com.example.photx.core.data.GalleryPagingRepository
 import com.example.photx.core.domain.auth.AuthRepository
 import com.example.photx.core.domain.auth.AuthState
+import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.backup.BackupScheduler
 import com.example.photx.core.domain.gallery.ActiveUploadRegistry
 import com.example.photx.core.domain.gallery.DeviceFolderSummary
@@ -48,7 +49,8 @@ public class GalleryViewModel @Inject constructor(
     private val refreshLocalMediaUseCase: RefreshLocalMediaUseCase,
     private val backupScheduler: BackupScheduler,
     activeUploadRegistry: ActiveUploadRegistry,
-    authRepository: AuthRepository
+    authRepository: AuthRepository,
+    private val backupPreferencesRepository: BackupPreferencesRepository
 ) : ViewModel() {
     private val localState = MutableStateFlow(
         LocalMutableState(permissionState = galleryRepository.evaluatePermissionState())
@@ -98,9 +100,9 @@ public class GalleryViewModel @Inject constructor(
         localState,
         observeTimelineUseCase.observeTotalCount(),
         galleryRepository.observeBackupStatusCounts(),
-        activeUploadRegistry.observeExecutionState(),
-        authRepository.authState
-    ) { local, totalCount, backupCounts, executionState, authState ->
+        combine(activeUploadRegistry.observeExecutionState(), galleryRepository.observeFreeUpSpaceSummary(), ::Pair),
+        combine(authRepository.authState, backupPreferencesRepository.observePreferences(), ::Pair)
+    ) { local, totalCount, backupCounts, (executionState, freeUpSummary), (authState, backupPrefs) ->
         val accountLabel = (authState as? AuthState.Authenticated)
             ?.accountDisplayLabel
             ?.takeIf { it.isNotBlank() }
@@ -116,6 +118,10 @@ public class GalleryViewModel @Inject constructor(
             accountLabel = accountLabel,
             backupSummary = backupCounts.toUiState(),
             backupExecutionState = executionState,
+            backupPreferences = backupPrefs,
+            freeUpSummary = freeUpSummary,
+            isPreparingFreeUp = local.isPreparingFreeUp,
+            freeUpProgress = local.freeUpProgress,
             backupFeedbackMessage = local.backupFeedbackMessage,
             backupErrorMessage = local.backupErrorMessage,
             pendingDeleteUris = local.pendingDeleteUris
@@ -342,6 +348,116 @@ public class GalleryViewModel @Inject constructor(
         }
     }
 
+    public fun pauseBackup() {
+        viewModelScope.launch {
+            runCatching { backupScheduler.pauseBackup() }
+                .onSuccess {
+                    localState.update {
+                        it.copy(backupErrorMessage = null, backupFeedbackMessage = "Backup paused.")
+                    }
+                }
+                .onFailure { error ->
+                    localState.update {
+                        it.copy(
+                            backupFeedbackMessage = null,
+                            backupErrorMessage = error.message ?: "Unable to pause backup."
+                        )
+                    }
+                }
+        }
+    }
+
+    public fun resumeBackup() {
+        viewModelScope.launch {
+            runCatching { backupScheduler.resumeBackup() }
+                .onSuccess {
+                    localState.update {
+                        it.copy(backupErrorMessage = null, backupFeedbackMessage = "Backup resumed.")
+                    }
+                }
+                .onFailure { error ->
+                    localState.update {
+                        it.copy(
+                            backupFeedbackMessage = null,
+                            backupErrorMessage = error.message ?: "Unable to resume backup."
+                        )
+                    }
+                }
+        }
+    }
+
+    public fun retryFailedBackups() {
+        viewModelScope.launch {
+            runCatching { backupScheduler.retryFailedBackups() }
+                .onSuccess { requeuedCount ->
+                    val message = if (requeuedCount > 0) {
+                        "Re-queued $requeuedCount failed item(s) for backup."
+                    } else {
+                        "No eligible failed items to retry."
+                    }
+                    localState.update { it.copy(backupErrorMessage = null, backupFeedbackMessage = message) }
+                }
+                .onFailure { error ->
+                    localState.update {
+                        it.copy(
+                            backupFeedbackMessage = null,
+                            backupErrorMessage = error.message ?: "Unable to retry failed backups."
+                        )
+                    }
+                }
+        }
+    }
+
+    public fun setWifiOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            backupPreferencesRepository.setWifiOnly(enabled)
+            backupScheduler.refreshConstraints()
+        }
+    }
+
+    public fun setChargingOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            backupPreferencesRepository.setChargingOnly(enabled)
+            backupScheduler.refreshConstraints()
+        }
+    }
+
+    public fun requestFreeUpAllSpace() {
+        if (localState.value.isPreparingFreeUp) return
+        localState.update {
+            it.copy(
+                isPreparingFreeUp = true,
+                freeUpProgress = null,
+                backupErrorMessage = null,
+                backupFeedbackMessage = null
+            )
+        }
+        viewModelScope.launch {
+            val outcome = galleryRepository.prepareFreeUpSpace { checked, total ->
+                localState.update { it.copy(freeUpProgress = checked to total) }
+            }
+            when (outcome) {
+                is Outcome.Success -> localState.update {
+                    it.copy(
+                        isPreparingFreeUp = false,
+                        freeUpProgress = null,
+                        pendingDeleteUris = outcome.value,
+                        backupErrorMessage = null
+                    )
+                }
+
+                is Outcome.Failure -> localState.update {
+                    it.copy(
+                        isPreparingFreeUp = false,
+                        freeUpProgress = null,
+                        backupFeedbackMessage = null,
+                        backupErrorMessage = outcome.error.message
+                    )
+                }
+            }
+        }
+    }
+
     private data class LocalMutableState(
         val permissionState: com.example.photx.core.domain.gallery.MediaPermissionState,
         val isRefreshing: Boolean = false,
@@ -351,7 +467,9 @@ public class GalleryViewModel @Inject constructor(
         val searchQuery: String = "",
         val backupFeedbackMessage: String? = null,
         val backupErrorMessage: String? = null,
-        val pendingDeleteUris: List<String> = emptyList()
+        val pendingDeleteUris: List<String> = emptyList(),
+        val isPreparingFreeUp: Boolean = false,
+        val freeUpProgress: Pair<Int, Int>? = null
     )
 
     private companion object {

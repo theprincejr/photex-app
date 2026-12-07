@@ -10,6 +10,8 @@ import androidx.work.WorkManager
 import com.example.photx.core.common.DispatcherProvider
 import com.example.photx.core.database.BackupLeaseDao
 import com.example.photx.core.database.SyncStateDao
+import com.example.photx.core.domain.backup.BackupPreferences
+import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.backup.BackupScheduler
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.withContext
@@ -22,14 +24,16 @@ internal class WorkManagerBackupScheduler(
     private val workManager: WorkManager,
     private val syncStateDao: SyncStateDao,
     private val backupLeaseDao: BackupLeaseDao,
-    private val dispatcherProvider: DispatcherProvider
+    private val dispatcherProvider: DispatcherProvider,
+    private val backupPreferencesRepository: BackupPreferencesRepository? = null
 ) : BackupScheduler {
     override suspend fun enqueueBackup(mediaIds: List<String>) {
         withContext(dispatcherProvider.io) {
             mediaIds.forEach { id ->
                 syncStateDao.enqueueManualBackup(id = id)
             }
-            if (syncStateDao.countQueued() > 0 || syncStateDao.findUncertainUploads().isNotEmpty()) {
+            val isPaused = backupPreferencesRepository?.getPreferences()?.isPaused == true
+            if (!isPaused && (syncStateDao.countQueued() > 0 || syncStateDao.findUncertainUploads().isNotEmpty())) {
                 scheduleInternal(replaceIfTail = false)
             }
         }
@@ -37,17 +41,57 @@ internal class WorkManagerBackupScheduler(
 
     override suspend fun scheduleSequentialDrain(replaceIfTail: Boolean) {
         withContext(dispatcherProvider.io) {
-            scheduleInternal(replaceIfTail = replaceIfTail)
+            val isPaused = backupPreferencesRepository?.getPreferences()?.isPaused == true
+            if (!isPaused) {
+                scheduleInternal(replaceIfTail = replaceIfTail)
+            }
         }
     }
 
     override suspend fun pauseBackup() {
         withContext(dispatcherProvider.io) {
+            backupPreferencesRepository?.setPaused(true)
             workManager.cancelUniqueWork(UNIQUE_BACKUP_WORK_NAME)
         }
     }
 
-    private suspend fun scheduleInternal(replaceIfTail: Boolean) {
+    override suspend fun resumeBackup() {
+        withContext(dispatcherProvider.io) {
+            backupPreferencesRepository?.setPaused(false)
+            if (syncStateDao.countQueued() > 0 || syncStateDao.findUncertainUploads().isNotEmpty()) {
+                scheduleInternal(replaceIfTail = false)
+            }
+        }
+    }
+
+    override suspend fun retryFailedBackups(): Int = withContext(dispatcherProvider.io) {
+        val requeuedCount = syncStateDao.retryAllFailedBackups()
+        val isPaused = backupPreferencesRepository?.getPreferences()?.isPaused == true
+        if (requeuedCount > 0 && !isPaused) {
+            scheduleInternal(replaceIfTail = false)
+        }
+        requeuedCount
+    }
+
+    override suspend fun refreshConstraints() {
+        withContext(dispatcherProvider.io) {
+            val isPaused = backupPreferencesRepository?.getPreferences()?.isPaused == true
+            if (isPaused) return@withContext
+            val existingInfos = runCatching {
+                workManager.getWorkInfosForUniqueWork(UNIQUE_BACKUP_WORK_NAME).get()
+            }.getOrDefault(emptyList())
+            val isRunning = existingInfos.any { it.state == WorkInfo.State.RUNNING }
+            val hasPendingWork = existingInfos.any {
+                it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED
+            } || syncStateDao.countQueued() > 0 || syncStateDao.findUncertainUploads().isNotEmpty()
+            if (!isRunning && hasPendingWork) {
+                scheduleInternal(replaceIfTail = false, replacePending = true)
+            }
+        }
+    }
+
+    private suspend fun scheduleInternal(replaceIfTail: Boolean, replacePending: Boolean = false) {
+        val prefs = backupPreferencesRepository?.getPreferences() ?: BackupPreferences()
         val currentLease = backupLeaseDao.getCurrentLease()
         val existingInfos = runCatching {
             workManager.getWorkInfosForUniqueWork(UNIQUE_BACKUP_WORK_NAME).get()
@@ -55,17 +99,17 @@ internal class WorkManagerBackupScheduler(
         val isWorkerRunningWithoutLease = currentLease?.ownerWorkerId == null &&
             existingInfos.any { it.state == WorkInfo.State.RUNNING }
 
-        val policy = if (replaceIfTail || isWorkerRunningWithoutLease) {
-            ExistingWorkPolicy.APPEND_OR_REPLACE
-        } else {
-            ExistingWorkPolicy.KEEP
+        val policy = when {
+            replaceIfTail || isWorkerRunningWithoutLease -> ExistingWorkPolicy.APPEND_OR_REPLACE
+            replacePending -> ExistingWorkPolicy.REPLACE
+            else -> ExistingWorkPolicy.KEEP
         }
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(if (prefs.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED)
+            .setRequiresCharging(prefs.chargingOnly)
+            .build()
         val request = OneTimeWorkRequestBuilder<SequentialBackupWorker>()
-            .setConstraints(
-                Constraints.Builder()
-                    .setRequiredNetworkType(NetworkType.CONNECTED)
-                    .build()
-            )
+            .setConstraints(constraints)
             .setBackoffCriteria(
                 BackoffPolicy.EXPONENTIAL,
                 BACKOFF_DELAY_SECONDS,

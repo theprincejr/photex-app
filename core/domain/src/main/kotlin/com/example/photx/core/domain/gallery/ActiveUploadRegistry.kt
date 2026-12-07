@@ -13,6 +13,8 @@ public sealed interface BackupExecutionState {
 
     public data class Running(public val activeMediaId: String? = null) : BackupExecutionState
 
+    public data object Paused : BackupExecutionState
+
     public data class WaitingForReconciliation(public val uncertainMediaIds: List<String>) : BackupExecutionState
 
     public data class Failed(public val reason: String? = null) : BackupExecutionState

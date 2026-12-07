@@ -1,8 +1,10 @@
 package com.example.photx.feature.gallery
 
 import androidx.compose.runtime.Immutable
+import com.example.photx.core.domain.backup.BackupPreferences
 import com.example.photx.core.domain.gallery.BackupExecutionState
 import com.example.photx.core.domain.gallery.BackupStatusCounts
+import com.example.photx.core.domain.gallery.FreeUpSpaceSummary
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.model.MediaType
@@ -88,6 +90,10 @@ public data class GalleryUiState(
     public val accountLabel: String? = null,
     public val backupSummary: BackupSummaryUiState = BackupSummaryUiState(),
     public val backupExecutionState: BackupExecutionState = BackupExecutionState.Idle,
+    public val backupPreferences: BackupPreferences = BackupPreferences(),
+    public val freeUpSummary: FreeUpSpaceSummary = FreeUpSpaceSummary(),
+    public val isPreparingFreeUp: Boolean = false,
+    public val freeUpProgress: Pair<Int, Int>? = null,
     public val backupFeedbackMessage: String? = null,
     public val backupErrorMessage: String? = null,
     public val pendingDeleteUris: List<String> = emptyList()

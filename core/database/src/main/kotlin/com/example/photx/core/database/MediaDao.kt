@@ -135,6 +135,11 @@ public data class MediaBackupCountsTuple(
 )
 
 /**
+ * Aggregate count and reclaimable bytes of `SYNCED` local media eligible for Free Up Space.
+ */
+public data class FreeUpSpaceTuple(public val itemCount: Int, public val totalBytes: Long)
+
+/**
  * Room DAO for indexed media timeline queries, local MediaStore reconciliation, and lookups.
  *
  * Raw full-row `@Upsert` is intentionally absent so local scans cannot reset `sync_state` or
@@ -353,4 +358,18 @@ public abstract class MediaDao {
             "FROM media_items WHERE dedup_canonical_id IS NULL"
     )
     public abstract fun observeBackupStatusCounts(): Flow<MediaBackupCountsTuple>
+
+    @Query(
+        "SELECT COUNT(*) AS itemCount, COALESCE(SUM(size_bytes), 0) AS totalBytes " +
+            "FROM media_items " +
+            "WHERE sync_state = 'SYNCED' AND local_uri IS NOT NULL AND dedup_canonical_id IS NULL"
+    )
+    public abstract fun observeFreeUpSpaceSummary(): Flow<FreeUpSpaceTuple>
+
+    @Query(
+        "SELECT * FROM media_items " +
+            "WHERE sync_state = 'SYNCED' AND local_uri IS NOT NULL AND dedup_canonical_id IS NULL " +
+            "ORDER BY taken_at ASC, id ASC"
+    )
+    public abstract suspend fun findFreeUpEligibleItems(): List<MediaItemEntity>
 }

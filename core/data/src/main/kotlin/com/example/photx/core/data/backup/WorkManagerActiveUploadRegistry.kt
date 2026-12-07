@@ -5,11 +5,14 @@ import androidx.work.WorkManager
 import com.example.photx.core.common.DispatcherProvider
 import com.example.photx.core.database.BackupLeaseDao
 import com.example.photx.core.database.SyncStateDao
+import com.example.photx.core.domain.backup.BackupPreferences
+import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.gallery.ActiveUploadRegistry
 import com.example.photx.core.domain.gallery.ActiveUploadSnapshot
 import com.example.photx.core.domain.gallery.BackupExecutionState
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.withContext
 
 /**
@@ -21,7 +24,8 @@ internal class WorkManagerActiveUploadRegistry(
     private val backupLeaseDao: BackupLeaseDao,
     private val syncStateDao: SyncStateDao,
     private val dispatcherProvider: DispatcherProvider,
-    private val clockMsProvider: () -> Long = { System.currentTimeMillis() }
+    private val clockMsProvider: () -> Long = { System.currentTimeMillis() },
+    private val backupPreferencesRepository: BackupPreferencesRepository? = null
 ) : ActiveUploadRegistry {
     override suspend fun queryActiveUploads(): ActiveUploadSnapshot = withContext(dispatcherProvider.io) {
         runCatching {
@@ -42,23 +46,32 @@ internal class WorkManagerActiveUploadRegistry(
         }
     }
 
-    override fun observeExecutionState(): Flow<BackupExecutionState> = workManager
-        .getWorkInfosForUniqueWorkFlow(WorkManagerBackupScheduler.UNIQUE_BACKUP_WORK_NAME)
-        .map { infos ->
-            val uncertainIds = syncStateDao.findUncertainUploads().map { it.id }
-            val lease = backupLeaseDao.getCurrentLease()
-            mapExecutionState(infos, uncertainIds, lease?.activeMediaId)
-        }
+    override fun observeExecutionState(): Flow<BackupExecutionState> = combine(
+        workManager.getWorkInfosForUniqueWorkFlow(WorkManagerBackupScheduler.UNIQUE_BACKUP_WORK_NAME),
+        backupPreferencesRepository?.observePreferences() ?: flowOf(BackupPreferences())
+    ) { infos, prefs ->
+        val uncertainIds = syncStateDao.findUncertainUploads().map { it.id }
+        val lease = backupLeaseDao.getCurrentLease()
+        mapExecutionState(
+            infos = infos,
+            uncertainIds = uncertainIds,
+            activeMediaId = lease?.activeMediaId,
+            isPaused = prefs.isPaused
+        )
+    }
 
     internal companion object {
         fun mapExecutionState(
             infos: List<WorkInfo>,
             uncertainIds: List<String>,
-            activeMediaId: String?
+            activeMediaId: String?,
+            isPaused: Boolean = false
         ): BackupExecutionState = when {
             uncertainIds.isNotEmpty() -> BackupExecutionState.WaitingForReconciliation(uncertainIds)
 
             infos.any { it.state == WorkInfo.State.RUNNING } -> BackupExecutionState.Running(activeMediaId)
+
+            isPaused -> BackupExecutionState.Paused
 
             infos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED } ->
                 BackupExecutionState.Queued
