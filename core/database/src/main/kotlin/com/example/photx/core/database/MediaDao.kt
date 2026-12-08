@@ -372,4 +372,11 @@ public abstract class MediaDao {
             "ORDER BY taken_at ASC, id ASC"
     )
     public abstract suspend fun findFreeUpEligibleItems(): List<MediaItemEntity>
+
+    @Query(
+        "SELECT * FROM media_items " +
+            "WHERE folder_id = :folderId AND dedup_canonical_id IS NULL " +
+            "ORDER BY taken_at DESC, id DESC"
+    )
+    public abstract fun observeByFolder(folderId: String): Flow<List<MediaItemEntity>>
 }

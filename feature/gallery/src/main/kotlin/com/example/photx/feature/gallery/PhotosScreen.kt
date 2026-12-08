@@ -433,13 +433,12 @@ private fun PhotosBody(
                     val itemId = entry.item.id
                     val isTdlibConnected = uiState.accountLabel != null
                     val thumbPath = entry.item.localThumbPath
-                    val hasUsableThumb = !thumbPath.isNullOrBlank() &&
-                        java.io.File(thumbPath).let { it.isFile && it.length() > 0L }
-                    if (!hasUsableThumb &&
-                        (entry.item.syncState == SyncState.CLOUD_ONLY || entry.item.localUri != null)
-                    ) {
+                    if (entry.item.syncState == SyncState.CLOUD_ONLY || entry.item.localUri != null) {
                         LaunchedEffect(itemId, isTdlibConnected, thumbPath) {
-                            onEnsureCloudThumbnail(itemId)
+                            val hasThumb = !thumbPath.isNullOrBlank() && kotlinx.coroutines.withContext(
+                                kotlinx.coroutines.Dispatchers.IO
+                            ) { java.io.File(thumbPath).let { it.isFile && it.length() > 0L } }
+                            if (!hasThumb) onEnsureCloudThumbnail(itemId)
                         }
                     }
                     PhotxPhotoThumbnailTile(

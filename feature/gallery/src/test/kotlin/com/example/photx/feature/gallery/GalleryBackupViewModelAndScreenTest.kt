@@ -326,6 +326,69 @@ class GalleryBackupViewModelAndScreenTest {
         assertEquals("external_primary:1" to true, toggledPair)
     }
 
+    @Test
+    fun `given device folders and albums_when folder tapped_then opens folder detail`() {
+        val screenshotsFolder = DeviceFolderSummary(
+            folderId = "external_primary:2",
+            displayName = "Screenshots",
+            relativePath = "Pictures/Screenshots",
+            volumeName = "external_primary",
+            autoBackupEnabled = true,
+            totalCount = 4,
+            backedUpCount = 4,
+            queuedOrUploadingCount = 0,
+            eligibleLocalCount = 0,
+            coverThumbPath = null,
+            coverLocalUri = null
+        )
+        var openedFromFolders: String? = null
+        composeRule.setContent {
+            PhotxTheme {
+                DeviceFoldersScreen(
+                    folders = listOf(screenshotsFolder),
+                    feedbackMessage = null,
+                    errorMessage = null,
+                    onToggleFolder = { _, _ -> },
+                    onBack = {},
+                    onOpenFolder = { openedFromFolders = it }
+                )
+            }
+        }
+        composeRule.onNodeWithText("Screenshots").performClick()
+        assertEquals("external_primary:2", openedFromFolders)
+    }
+
+    @Test
+    fun `given albums screen with device folders_when folder card tapped_then opens folder detail`() {
+        val travelFolder = DeviceFolderSummary(
+            folderId = "external_primary:3",
+            displayName = "Travel",
+            relativePath = "Pictures/Travel",
+            volumeName = "external_primary",
+            autoBackupEnabled = false,
+            totalCount = 2,
+            backedUpCount = 0,
+            queuedOrUploadingCount = 0,
+            eligibleLocalCount = 2,
+            coverThumbPath = null,
+            coverLocalUri = null
+        )
+        var openedFromAlbums: String? = null
+        composeRule.setContent {
+            PhotxTheme {
+                AlbumsScreen(
+                    albums = emptyList(),
+                    onOpenAlbum = {},
+                    deviceFolders = listOf(travelFolder),
+                    onOpenFolder = { openedFromAlbums = it }
+                )
+            }
+        }
+        composeRule.onNodeWithText("Device folders").assertIsDisplayed()
+        composeRule.onNodeWithText("Travel").performClick()
+        assertEquals("external_primary:3", openedFromAlbums)
+    }
+
     private fun createViewModel(
         repo: FakeGalleryRepository,
         scheduler: FakeBackupScheduler,

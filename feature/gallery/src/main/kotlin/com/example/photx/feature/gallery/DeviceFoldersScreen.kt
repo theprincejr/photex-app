@@ -57,6 +57,7 @@ private val FOLDER_THUMB_SIZE = 56.dp
 public fun DeviceFoldersRoute(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    onOpenFolder: (String) -> Unit = {},
     viewModel: GalleryViewModel = hiltViewModel()
 ) {
     val folders by viewModel.deviceFolders.collectAsStateWithLifecycle()
@@ -66,6 +67,7 @@ public fun DeviceFoldersRoute(
         feedbackMessage = uiState.backupFeedbackMessage,
         errorMessage = uiState.backupErrorMessage,
         onToggleFolder = viewModel::toggleFolderAutoBackup,
+        onOpenFolder = onOpenFolder,
         onBack = onBack,
         modifier = modifier
     )
@@ -78,7 +80,8 @@ public fun DeviceFoldersScreen(
     errorMessage: String?,
     onToggleFolder: (folderId: String, enabled: Boolean) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onOpenFolder: (String) -> Unit = {}
 ) {
     val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
@@ -120,6 +123,7 @@ public fun DeviceFoldersScreen(
             items(folders, key = { it.folderId }) { folder ->
                 DeviceFolderRow(
                     folder = folder,
+                    onOpenFolder = { onOpenFolder(folder.folderId) },
                     onCheckedChange = { checked ->
                         if (checked && folder.eligibleLocalCount > 0) {
                             pendingEnableFolder = folder
@@ -199,15 +203,19 @@ private fun FolderFeedbackBanner(message: String, isError: Boolean) {
 }
 
 @Composable
-private fun DeviceFolderRow(folder: DeviceFolderSummary, onCheckedChange: (Boolean) -> Unit) {
+private fun DeviceFolderRow(folder: DeviceFolderSummary, onOpenFolder: () -> Unit, onCheckedChange: (Boolean) -> Unit) {
     val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
-    Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surface) {
+    Surface(
+        onClick = onOpenFolder,
+        shape = RoundedCornerShape(PhotxTheme.radii.banner),
+        color = colors.surface
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(spacing.md),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FolderCoverThumbnail(folder = folder)
+            FolderCoverThumbnail(folder = folder, onClick = onOpenFolder)
             Spacer(modifier = Modifier.width(spacing.md))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -242,7 +250,7 @@ private fun DeviceFolderRow(folder: DeviceFolderSummary, onCheckedChange: (Boole
 }
 
 @Composable
-private fun FolderCoverThumbnail(folder: DeviceFolderSummary) {
+private fun FolderCoverThumbnail(folder: DeviceFolderSummary, onClick: () -> Unit) {
     val colors = PhotxTheme.colorScheme
     val thumbPath = folder.coverThumbPath
     Box(
@@ -261,7 +269,7 @@ private fun FolderCoverThumbnail(folder: DeviceFolderSummary) {
                     syncState = SyncState.LOCAL_ONLY,
                     contentDescription = folder.displayName
                 ),
-                onClick = {},
+                onClick = onClick,
                 badgeDisplayMode = PhotxBadgeDisplayMode.SMART,
                 modifier = Modifier.fillMaxSize()
             )

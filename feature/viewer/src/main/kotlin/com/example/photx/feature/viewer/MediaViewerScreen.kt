@@ -72,7 +72,6 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import coil3.request.allowHardware
 import coil3.size.Precision
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.GalleryMediaItem
@@ -81,7 +80,6 @@ import com.example.photx.core.model.SyncState
 import com.example.photx.core.ui.PhotxBadgeDisplayMode
 import com.example.photx.core.ui.PhotxEmptyState
 import com.example.photx.core.ui.PhotxSyncStatusBadge
-import com.example.photx.core.ui.photxSharedMediaElement
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -93,7 +91,7 @@ import kotlinx.coroutines.launch
 private const val MIN_ZOOM_SCALE = 1f
 private const val DOUBLE_TAP_ZOOM_SCALE = 2.5f
 private const val MAX_ZOOM_SCALE = 4f
-private const val MAX_VIEWER_BITMAP_DIMENSION = 4096
+private const val MAX_VIEWER_BITMAP_DIMENSION = 2048
 private const val PREVIEW_DIM_ALPHA = 0.25f
 private const val DRAG_DISMISS_THRESHOLD_DP = 140
 private const val DRAG_BACKDROP_FADE_RANGE_PX = 700f
@@ -173,10 +171,12 @@ public fun MediaViewerScreen(
             .background(Color.Transparent)
     ) {
         when {
-            uiState.isLoading -> CircularProgressIndicator(
-                color = PhotxTheme.colorScheme.primary,
-                modifier = Modifier.align(Alignment.Center)
-            )
+            uiState.isLoading -> Box(
+                modifier = Modifier.fillMaxSize().background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = PhotxTheme.colorScheme.primary)
+            }
 
             uiState.items.isEmpty() -> PhotxEmptyState(
                 title = "Media unavailable",
@@ -345,31 +345,34 @@ private fun ViewerDismissiblePager(
     onRetryCloudOriginal: (String) -> Unit
 ) {
     val currentId = items[pagerState.currentPage].id
+    val dragModifier = if (dragOffsetY != 0f) {
+        Modifier.graphicsLayer {
+            translationY = dragOffsetY
+            scaleX = dragScale
+            scaleY = dragScale
+        }
+    } else {
+        Modifier
+    }
     HorizontalPager(
         state = pagerState,
+        beyondViewportPageCount = 1,
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                translationY = dragOffsetY
-                scaleX = dragScale
-                scaleY = dragScale
-            }
+            .then(dragModifier)
             .verticalDragToDismiss(key = currentId, onDelta = onDragDelta, onRelease = onDragRelease)
     ) { page ->
         val pageItem = items[page]
         val pageCloudState = cloudOriginalStates[pageItem.id] ?: CloudOriginalUiState.Idle
-        val sharedMod = if (page == pagerState.currentPage) Modifier.photxSharedMediaElement(pageItem.id) else Modifier
-        Box(modifier = Modifier.fillMaxSize().then(sharedMod)) {
-            when (pageItem.mediaType) {
-                MediaType.IMAGE -> ZoomableImagePage(
-                    item = pageItem,
-                    cloudOriginalState = pageCloudState,
-                    onTap = onTap,
-                    onRetry = { onRetryCloudOriginal(pageItem.id) }
-                )
+        when (pageItem.mediaType) {
+            MediaType.IMAGE -> ZoomableImagePage(
+                item = pageItem,
+                cloudOriginalState = pageCloudState,
+                onTap = onTap,
+                onRetry = { onRetryCloudOriginal(pageItem.id) }
+            )
 
-                MediaType.VIDEO -> VideoPlayerPage(item = pageItem, isCurrentPage = page == pagerState.currentPage)
-            }
+            MediaType.VIDEO -> VideoPlayerPage(item = pageItem, isCurrentPage = page == pagerState.currentPage)
         }
     }
 }
@@ -524,13 +527,16 @@ private fun ZoomableAsyncImage(
     onSuccess: () -> Unit,
     onError: (String) -> Unit
 ) {
-    AsyncImage(
-        model = ImageRequest.Builder(LocalContext.current)
+    val context = LocalContext.current
+    val request = remember(context, model) {
+        ImageRequest.Builder(context)
             .data(model)
             .size(MAX_VIEWER_BITMAP_DIMENSION)
             .precision(Precision.INEXACT)
-            .allowHardware(false)
-            .build(),
+            .build()
+    }
+    AsyncImage(
+        model = request,
         contentDescription = contentDescription,
         contentScale = ContentScale.Fit,
         onLoading = { onLoading() },

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
@@ -46,12 +47,16 @@ private const val ALBUM_DETAIL_COLUMN_COUNT = 4
 public fun AlbumsRoute(
     onOpenAlbum: (GalleryAlbumId) -> Unit,
     modifier: Modifier = Modifier,
+    onOpenFolder: (String) -> Unit = {},
     viewModel: GalleryViewModel = hiltViewModel()
 ) {
     val albumList by viewModel.albums.collectAsStateWithLifecycle()
+    val deviceFolders by viewModel.deviceFolders.collectAsStateWithLifecycle()
     AlbumsScreen(
         albums = albumList,
         onOpenAlbum = onOpenAlbum,
+        deviceFolders = deviceFolders,
+        onOpenFolder = onOpenFolder,
         modifier = modifier
     )
 }
@@ -60,7 +65,9 @@ public fun AlbumsRoute(
 public fun AlbumsScreen(
     albums: List<Pair<GalleryAlbumId, PhotxAlbumCardUiModel>>,
     onOpenAlbum: (GalleryAlbumId) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    deviceFolders: List<DeviceFolderSummary> = emptyList(),
+    onOpenFolder: (String) -> Unit = {}
 ) {
     val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
@@ -77,7 +84,7 @@ public fun AlbumsScreen(
             color = colors.onBackground,
             modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.md)
         )
-        if (albums.isEmpty()) {
+        if (albums.isEmpty() && deviceFolders.isEmpty()) {
             PhotxEmptyState(
                 title = "No albums yet",
                 message = "Grant photo access or index local photos to organize albums automatically."
@@ -96,14 +103,62 @@ public fun AlbumsScreen(
                 verticalArrangement = Arrangement.spacedBy(spacing.lg)
             ) {
                 items(albums, key = { (id, _) -> id.name }) { (albumId, model) ->
-                    PhotxAlbumCard(
-                        album = model,
-                        onClick = { onOpenAlbum(albumId) }
-                    )
+                    PhotxAlbumCard(album = model, onClick = { onOpenAlbum(albumId) })
+                }
+                if (deviceFolders.isNotEmpty()) {
+                    item(span = { GridItemSpan(ALBUMS_COLUMN_COUNT) }) {
+                        Text(
+                            text = "Device folders",
+                            style = PhotxTheme.typography.titleMedium,
+                            color = colors.onSurfaceVariant,
+                            modifier = Modifier.padding(top = spacing.sm)
+                        )
+                    }
+                    items(deviceFolders, key = { "folder_${it.folderId}" }) { folder ->
+                        PhotxAlbumCard(
+                            album = folder.toAlbumCardUiModel(),
+                            onClick = { onOpenFolder(folder.folderId) }
+                        )
+                    }
                 }
             }
         }
     }
+}
+
+private fun DeviceFolderSummary.toAlbumCardUiModel(): PhotxAlbumCardUiModel = PhotxAlbumCardUiModel(
+    id = folderId,
+    title = displayName,
+    itemCount = totalCount,
+    coverThumbPath = coverThumbPath
+)
+
+/**
+ * Hilt-connected folder detail grid displaying all Room-indexed items in [folderId] alongside
+ * the folder's auto-backup toggle.
+ */
+@Composable
+public fun FolderDetailRoute(
+    folderId: String,
+    onBack: () -> Unit,
+    onOpenMedia: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    viewModel: GalleryViewModel = hiltViewModel()
+) {
+    val folderItems by remember(folderId) { viewModel.observeFolderMedia(folderId) }
+        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val deviceFolders by viewModel.deviceFolders.collectAsStateWithLifecycle()
+    val folder = deviceFolders.firstOrNull { it.folderId == folderId }
+
+    AlbumDetailScreen(
+        title = folder?.displayName ?: "Folder",
+        items = folderItems,
+        onBack = onBack,
+        onOpenMedia = onOpenMedia,
+        backupFolder = folder,
+        onToggleFolderBackup = viewModel::toggleFolderAutoBackup,
+        modifier = modifier
+    )
 }
 
 /**

@@ -20,7 +20,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-private const val VIEWER_WINDOW_LIMIT = 500
+private const val VIEWER_WINDOW_LIMIT = 100
 private const val STOP_TIMEOUT_MS = 5_000L
 
 @Immutable

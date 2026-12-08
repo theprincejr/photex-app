@@ -59,6 +59,8 @@ private val VIDEO_PLAY_ICON_SIZE = 12.dp
 private val PLACEHOLDER_ICON_SIZE = 24.dp
 private const val SELECTED_SCRIM_ALPHA = 0.25f
 private const val SELECTED_TILE_SCALE = 0.92f
+private const val THUMB_DECODE_SIZE_PX = 320
+private const val THUMB_CROSSFADE_MS = 120
 private const val MILLIS_PER_SECOND = 1000L
 private const val SECONDS_PER_MINUTE = 60L
 
@@ -92,11 +94,19 @@ public fun PhotxPhotoThumbnailTile(
 ) {
     val colors = PhotxTheme.colorScheme
     val tileShape = RoundedCornerShape(PhotxTheme.radii.gridTile)
-    val tileScale by animateFloatAsState(
-        targetValue = if (isSelected) SELECTED_TILE_SCALE else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
-        label = "tileSelectionScale"
-    )
+    val scaleModifier = if (selectionEnabled || isSelected) {
+        val tileScale by animateFloatAsState(
+            targetValue = if (isSelected) SELECTED_TILE_SCALE else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+            label = "tileSelectionScale"
+        )
+        Modifier.graphicsLayer {
+            scaleX = tileScale
+            scaleY = tileScale
+        }
+    } else {
+        Modifier
+    }
 
     val selectionBorder = if (isSelected) {
         Modifier.border(width = SELECTION_BORDER_WIDTH, color = colors.primary, shape = tileShape)
@@ -107,11 +117,7 @@ public fun PhotxPhotoThumbnailTile(
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .graphicsLayer {
-                scaleX = tileScale
-                scaleY = tileScale
-            }
-            .photxSharedMediaElement(item.id)
+            .then(scaleModifier)
             .clip(tileShape)
             .background(colors.surfaceContainerHigh)
             .then(selectionBorder)
@@ -186,15 +192,19 @@ private fun BoxScope.TileOverlays(
 
 @Composable
 private fun ThumbnailImageContent(localThumbPath: String?, contentDescription: String?) {
-    val validFile = localThumbPath?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
-    var decodeFailed by remember(validFile?.absolutePath, validFile?.length()) { mutableStateOf(false) }
-    if (validFile != null && !decodeFailed) {
+    val thumbPath = localThumbPath?.takeIf { it.isNotBlank() }
+    var decodeFailed by remember(thumbPath) { mutableStateOf(false) }
+    if (thumbPath != null && !decodeFailed) {
         val context = LocalContext.current
+        val request = remember(context, thumbPath) {
+            ImageRequest.Builder(context)
+                .data(File(thumbPath))
+                .size(THUMB_DECODE_SIZE_PX)
+                .crossfade(THUMB_CROSSFADE_MS)
+                .build()
+        }
         AsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(validFile)
-                .crossfade(true)
-                .build(),
+            model = request,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
             onError = { decodeFailed = true },

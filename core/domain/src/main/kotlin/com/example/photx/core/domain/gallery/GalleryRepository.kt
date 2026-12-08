@@ -109,6 +109,9 @@ public interface GalleryRepository {
     /** Emits discovered device media folders along with backup counts and auto-backup toggle state. */
     public fun observeDeviceFolders(): Flow<List<DeviceFolderSummary>> = flowOf(emptyList())
 
+    /** Emits all indexed media items belonging to [folderId], newest first. */
+    public fun observeFolderMedia(folderId: String): Flow<List<GalleryMediaItem>> = flowOf(emptyList())
+
     /** Enables or disables automatic backup for [folderId] and queues/cancels eligible items. */
     public suspend fun setFolderAutoBackupEnabled(
         folderId: String,

@@ -98,6 +98,9 @@ internal class DefaultGalleryRepository(
     override fun observeRecentMedia(limit: Int): Flow<List<GalleryMediaItem>> =
         reconciliationDao.observeRecentItems(limit).map { rows -> rows.map { it.toDomain() } }
 
+    override fun observeFolderMedia(folderId: String): Flow<List<GalleryMediaItem>> =
+        mediaDao.observeByFolder(folderId).map { rows -> rows.map { it.toDomain() } }
+
     override fun observeDeviceFolders(): Flow<List<DeviceFolderSummary>> =
         folderBackupDao?.observeFolderSummaries()?.map { rows ->
             rows.map { row ->

@@ -96,6 +96,9 @@ public class GalleryViewModel @Inject constructor(
         galleryRepository.observeDeviceFolders()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
+    public fun observeFolderMedia(folderId: String): Flow<List<GalleryMediaItem>> =
+        galleryRepository.observeFolderMedia(folderId)
+
     public val uiState: StateFlow<GalleryUiState> = combine(
         localState,
         observeTimelineUseCase.observeTotalCount(),

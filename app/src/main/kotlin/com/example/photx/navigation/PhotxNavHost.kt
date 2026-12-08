@@ -1,28 +1,20 @@
 package com.example.photx.navigation
 
-import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExperimentalSharedTransitionApi
-import androidx.compose.animation.SharedTransitionLayout
-import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.IntOffset
-import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -31,46 +23,20 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
-import com.example.photx.core.ui.LocalPhotxAnimatedVisibilityScope
-import com.example.photx.core.ui.LocalPhotxSharedTransitionScope
 import com.example.photx.core.ui.PhotxDockDestination
 import com.example.photx.core.ui.PhotxNavigationDock
 import com.example.photx.feature.auth.AuthRoute
-import com.example.photx.feature.gallery.AlbumDetailRoute
 import com.example.photx.feature.gallery.AlbumsRoute
-import com.example.photx.feature.gallery.BackupRoute
-import com.example.photx.feature.gallery.DeviceFoldersRoute
-import com.example.photx.feature.gallery.GalleryAlbumId
 import com.example.photx.feature.gallery.PhotosRoute
-import com.example.photx.feature.gallery.SearchRoute
 import com.example.photx.feature.viewer.MediaViewerRoute
 import com.example.photx.feature.viewer.MediaViewerViewModel
 
-private const val ROUTE_AUTH = "auth"
-private const val ROUTE_PHOTOS = "photos"
-private const val ROUTE_ALBUMS = "albums"
-private const val ROUTE_BACKUP = "backup"
-private const val ROUTE_DEVICE_FOLDERS = "device_folders"
-private const val ROUTE_SEARCH = "search"
-private const val ARG_ALBUM_ID = "albumId"
-private const val ROUTE_ALBUM_DETAIL = "album/{$ARG_ALBUM_ID}"
-private const val ROUTE_VIEWER = "viewer/{${MediaViewerViewModel.ARG_MEDIA_ID}}"
-
-private const val TAB_FADE_MS = 200
-private const val VIEWER_FADE_MS = 220
-private const val PARALLAX_DIVISOR = 4
-private const val PARALLAX_MIN_ALPHA = 0.85f
-
-private fun albumDetailRoute(albumId: GalleryAlbumId): String = "album/${albumId.name}"
-private fun viewerRoute(mediaId: String): String = "viewer/${Uri.encode(mediaId)}"
-
-private val iosPushSpring = spring<IntOffset>(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
+private const val VIEWER_ZOOM_SCALE = 0.92f
 
 /**
  * Root navigation graph connecting Telegram auth, the 4 floating-dock destinations,
- * album detail browsing, and the full-screen media viewer with iOS Photos-style transitions.
+ * album/folder detail browsing, and the full-screen media viewer with smooth GPU transitions.
  */
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 public fun PhotxAppShell(isDarkTheme: Boolean, onToggleTheme: () -> Unit, modifier: Modifier = Modifier) {
     val navController = rememberNavController()
@@ -79,18 +45,15 @@ public fun PhotxAppShell(isDarkTheme: Boolean, onToggleTheme: () -> Unit, modifi
     val currentDockDestination = currentRoute.toDockDestinationOrNull()
 
     Box(modifier = modifier.fillMaxSize()) {
-        SharedTransitionLayout {
-            PhotxNavGraph(
-                navController = navController,
-                sharedTransitionScope = this,
-                isDarkTheme = isDarkTheme,
-                onToggleTheme = onToggleTheme
-            )
-        }
+        PhotxNavGraph(
+            navController = navController,
+            isDarkTheme = isDarkTheme,
+            onToggleTheme = onToggleTheme
+        )
         AnimatedVisibility(
             visible = currentDockDestination != null,
-            enter = slideInVertically(animationSpec = iosPushSpring) { it } + fadeIn(tween(TAB_FADE_MS)),
-            exit = slideOutVertically(animationSpec = iosPushSpring) { it } + fadeOut(tween(TAB_FADE_MS)),
+            enter = fadeIn(tween(TAB_FADE_MS)),
+            exit = fadeOut(tween(VIEWER_EXIT_MS)),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
             currentDockDestination?.let { selected ->
@@ -112,33 +75,35 @@ public fun PhotxAppShell(isDarkTheme: Boolean, onToggleTheme: () -> Unit, modifi
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun PhotxNavGraph(
-    navController: NavHostController,
-    sharedTransitionScope: SharedTransitionScope,
-    isDarkTheme: Boolean,
-    onToggleTheme: () -> Unit
-) {
+private fun PhotxNavGraph(navController: NavHostController, isDarkTheme: Boolean, onToggleTheme: () -> Unit) {
     NavHost(
         navController = navController,
         startDestination = ROUTE_AUTH,
         modifier = Modifier.fillMaxSize(),
         enterTransition = { fadeIn(tween(TAB_FADE_MS)) },
-        exitTransition = { fadeOut(tween(TAB_FADE_MS)) },
-        popEnterTransition = { fadeIn(tween(TAB_FADE_MS)) },
+        exitTransition = {
+            if (targetState.destination.route == ROUTE_VIEWER) {
+                ExitTransition.None
+            } else {
+                fadeOut(tween(TAB_FADE_MS))
+            }
+        },
+        popEnterTransition = {
+            if (initialState.destination.route == ROUTE_VIEWER) {
+                EnterTransition.None
+            } else {
+                fadeIn(tween(TAB_FADE_MS))
+            }
+        },
         popExitTransition = { fadeOut(tween(TAB_FADE_MS)) }
     ) {
-        photxAuthAndViewerDestinations(navController, sharedTransitionScope)
-        photxGalleryDestinations(navController, sharedTransitionScope, isDarkTheme, onToggleTheme)
+        photxAuthAndViewerDestinations(navController)
+        photxGalleryDestinations(navController, isDarkTheme, onToggleTheme)
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
-private fun NavGraphBuilder.photxAuthAndViewerDestinations(
-    navController: NavHostController,
-    sharedTransitionScope: SharedTransitionScope
-) {
+private fun NavGraphBuilder.photxAuthAndViewerDestinations(navController: NavHostController) {
     val enterPhotosClearingAuth: () -> Unit = {
         navController.navigate(ROUTE_PHOTOS) {
             popUpTo(ROUTE_AUTH) { inclusive = true }
@@ -151,104 +116,46 @@ private fun NavGraphBuilder.photxAuthAndViewerDestinations(
     composable(
         route = ROUTE_VIEWER,
         arguments = listOf(navArgument(MediaViewerViewModel.ARG_MEDIA_ID) { type = NavType.StringType }),
-        enterTransition = { fadeIn(tween(VIEWER_FADE_MS)) },
-        exitTransition = { fadeOut(tween(VIEWER_FADE_MS)) },
-        popEnterTransition = { fadeIn(tween(VIEWER_FADE_MS)) },
-        popExitTransition = { fadeOut(tween(VIEWER_FADE_MS)) }
+        enterTransition = {
+            scaleIn(
+                tween(VIEWER_TRANSITION_MS, easing = FastOutSlowInEasing),
+                initialScale = VIEWER_ZOOM_SCALE
+            ) + fadeIn(tween(VIEWER_TRANSITION_MS, easing = FastOutSlowInEasing))
+        },
+        exitTransition = { fadeOut(tween(VIEWER_EXIT_MS)) },
+        popEnterTransition = { fadeIn(tween(VIEWER_TRANSITION_MS)) },
+        popExitTransition = {
+            scaleOut(
+                tween(VIEWER_EXIT_MS, easing = FastOutSlowInEasing),
+                targetScale = VIEWER_ZOOM_SCALE
+            ) + fadeOut(tween(VIEWER_EXIT_MS, easing = FastOutSlowInEasing))
+        }
     ) {
-        CompositionLocalProvider(
-            LocalPhotxSharedTransitionScope provides sharedTransitionScope,
-            LocalPhotxAnimatedVisibilityScope provides this
-        ) { MediaViewerRoute(onBack = { navController.popBackStack() }) }
+        MediaViewerRoute(onBack = { navController.popBackStack() })
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 private fun NavGraphBuilder.photxGalleryDestinations(
     navController: NavHostController,
-    sharedTransitionScope: SharedTransitionScope,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit
 ) {
     composable(ROUTE_PHOTOS) {
-        CompositionLocalProvider(
-            LocalPhotxSharedTransitionScope provides sharedTransitionScope,
-            LocalPhotxAnimatedVisibilityScope provides this
-        ) {
-            PhotosRoute(
-                isDarkTheme = isDarkTheme,
-                onToggleTheme = onToggleTheme,
-                onOpenAuth = { navController.navigate(ROUTE_AUTH) },
-                onOpenMedia = { mediaId -> navController.navigate(viewerRoute(mediaId)) }
-            )
-        }
-    }
-    composable(ROUTE_ALBUMS) {
-        AlbumsRoute(onOpenAlbum = { albumId -> navController.navigate(albumDetailRoute(albumId)) })
-    }
-    composable(
-        route = ROUTE_ALBUM_DETAIL,
-        arguments = listOf(navArgument(ARG_ALBUM_ID) { type = NavType.StringType }),
-        enterTransition = { slideInHorizontally(iosPushSpring) { it } },
-        exitTransition = {
-            slideOutHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } +
-                fadeOut(tween(TAB_FADE_MS), targetAlpha = PARALLAX_MIN_ALPHA)
-        },
-        popEnterTransition = {
-            slideInHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } +
-                fadeIn(tween(TAB_FADE_MS), initialAlpha = PARALLAX_MIN_ALPHA)
-        },
-        popExitTransition = { slideOutHorizontally(iosPushSpring) { it } }
-    ) { entry ->
-        val rawAlbumId = entry.arguments?.getString(ARG_ALBUM_ID)
-        val albumId = GalleryAlbumId.entries.firstOrNull { it.name == rawAlbumId } ?: GalleryAlbumId.RECENTS
-        CompositionLocalProvider(
-            LocalPhotxSharedTransitionScope provides sharedTransitionScope,
-            LocalPhotxAnimatedVisibilityScope provides this
-        ) {
-            AlbumDetailRoute(
-                albumId = albumId,
-                onBack = { navController.popBackStack() },
-                onOpenMedia = { mediaId -> navController.navigate(viewerRoute(mediaId)) }
-            )
-        }
-    }
-    photxBackupAndSearchDestinations(navController, sharedTransitionScope)
-}
-
-@OptIn(ExperimentalSharedTransitionApi::class)
-private fun NavGraphBuilder.photxBackupAndSearchDestinations(
-    navController: NavHostController,
-    sharedTransitionScope: SharedTransitionScope
-) {
-    composable(ROUTE_BACKUP) {
-        BackupRoute(
+        PhotosRoute(
+            isDarkTheme = isDarkTheme,
+            onToggleTheme = onToggleTheme,
             onOpenAuth = { navController.navigate(ROUTE_AUTH) },
-            onRetryScan = { navController.navigateToPhotos() },
-            onOpenDeviceFolders = { navController.navigate(ROUTE_DEVICE_FOLDERS) }
+            onOpenMedia = { mediaId -> navController.navigate(viewerRoute(mediaId)) }
         )
     }
-    composable(
-        route = ROUTE_DEVICE_FOLDERS,
-        enterTransition = { slideInHorizontally(iosPushSpring) { it } },
-        exitTransition = { slideOutHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } },
-        popEnterTransition = { slideInHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } },
-        popExitTransition = { slideOutHorizontally(iosPushSpring) { it } }
-    ) { DeviceFoldersRoute(onBack = { navController.popBackStack() }) }
-    composable(ROUTE_SEARCH) {
-        CompositionLocalProvider(
-            LocalPhotxSharedTransitionScope provides sharedTransitionScope,
-            LocalPhotxAnimatedVisibilityScope provides this
-        ) { SearchRoute(onOpenMedia = { mediaId -> navController.navigate(viewerRoute(mediaId)) }) }
+    composable(ROUTE_ALBUMS) {
+        AlbumsRoute(
+            onOpenAlbum = { albumId -> navController.navigate(albumDetailRoute(albumId)) },
+            onOpenFolder = { folderId -> navController.navigate(folderDetailRoute(folderId)) }
+        )
     }
-}
-
-private fun androidx.navigation.NavHostController.navigateToPhotos() {
-    navigate(ROUTE_PHOTOS) {
-        popUpTo(graph.findStartDestination().id) { saveState = true }
-        launchSingleTop = true
-        restoreState = true
-    }
+    photxAlbumAndFolderDetailDestinations(navController)
+    photxBackupAndSearchDestinations(navController)
 }
 
 private fun String?.toDockDestinationOrNull(): PhotxDockDestination? = when (this) {
