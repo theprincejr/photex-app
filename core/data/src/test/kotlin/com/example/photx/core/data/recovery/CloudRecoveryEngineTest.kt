@@ -303,4 +303,83 @@ class CloudRecoveryEngineTest {
             assertEquals(0, engine.reconcilePendingRecoveryContinuations())
             assertEquals(1, scheduledCalls)
         }
+
+    @Test
+    fun `given empty initial page with raw highWater_when new backup arrives_then catchUp discovers it`() = runTest {
+        val gateway = FakeDiscoveryGateway()
+        // Page 0 has 0 #photx documents, but raw Telegram history has newestRawMessageId = 1000L.
+        gateway.pagesByCursor[0L] = Outcome.Success(
+            TelegramDiscoveryPage(
+                backups = emptyList(),
+                nextFromMessageId = 0L,
+                ignoredNonPhotxCount = 10,
+                newestRawMessageId = 1000L
+            )
+        )
+        val engine = CloudRecoveryEngine(
+            mediaDao = db.mediaDao(),
+            recoverySessionDao = db.recoverySessionDao(),
+            telegramBackupGateway = gateway,
+            uploadFileStager = FakeStager(),
+            dispatcherProvider = dispatchers,
+            maxPagesPerBatch = 1
+        )
+
+        val firstBatch = (engine.runCloudRecoveryBatch() as Outcome.Success).value
+        assertEquals(RecoveryStatus.RUNNING, firstBatch.status)
+        assertTrue(firstBatch.inCatchUpPhase)
+        assertEquals(1000L, firstBatch.highWaterMessageId)
+
+        // While initial scan ran, a new backup (messageId = 1001L) arrived above highWaterMessageId.
+        gateway.pagesByCursor[0L] = Outcome.Success(
+            TelegramDiscoveryPage(
+                backups = listOf(backup(1001L)),
+                nextFromMessageId = 1000L,
+                ignoredNonPhotxCount = 0,
+                newestRawMessageId = 1001L
+            )
+        )
+        val catchUpBatch = (engine.runCloudRecoveryBatch() as Outcome.Success).value
+        assertEquals(RecoveryStatus.COMPLETED, catchUpBatch.status)
+        assertEquals(1, catchUpBatch.insertedCloudOnlyCount)
+    }
+
+    @Test
+    fun `given account switch_then isolates recovery sessions and cloud records per account`() = runTest {
+        val gateway101 = FakeDiscoveryGateway(accountCtx = 101L to 42L).apply {
+            pagesByCursor[0L] = Outcome.Success(
+                TelegramDiscoveryPage(backups = listOf(backup(10L)), nextFromMessageId = 0L, ignoredNonPhotxCount = 0)
+            )
+        }
+        val engine101 = CloudRecoveryEngine(
+            mediaDao = db.mediaDao(),
+            recoverySessionDao = db.recoverySessionDao(),
+            telegramBackupGateway = gateway101,
+            uploadFileStager = FakeStager(),
+            dispatcherProvider = dispatchers
+        )
+        val s101 = (engine101.runCloudRecoveryBatch() as Outcome.Success).value
+        assertEquals("101:42", s101.sessionId)
+
+        val gateway202 = FakeDiscoveryGateway(accountCtx = 202L to 84L).apply {
+            pagesByCursor[0L] = Outcome.Success(
+                TelegramDiscoveryPage(
+                    backups = listOf(backup(10L).copy(chatId = 84L)),
+                    nextFromMessageId = 0L,
+                    ignoredNonPhotxCount = 0
+                )
+            )
+        }
+        val engine202 = CloudRecoveryEngine(
+            mediaDao = db.mediaDao(),
+            recoverySessionDao = db.recoverySessionDao(),
+            telegramBackupGateway = gateway202,
+            uploadFileStager = FakeStager(),
+            dispatcherProvider = dispatchers
+        )
+        val s202 = (engine202.runCloudRecoveryBatch() as Outcome.Success).value
+        assertEquals("202:84", s202.sessionId)
+        assertEquals(1, s202.insertedCloudOnlyCount)
+        assertEquals(2, db.mediaDao().findCloudOnlyItems().size)
+    }
 }

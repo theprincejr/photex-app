@@ -282,6 +282,39 @@ class SequentialBackupEngineTest {
         assertTrue(db.mediaDao().getById("item-term")!!.uploadAttemptUncertain)
     }
 
+    @Test
+    fun `given account switch during uncertain reconciliation_then does not reuse other account cursor`() = runTest {
+        val switchStager = FakeUploadFileStager(tempFolder.newFolder("stage_recon_switch"))
+        val switchGateway = FakeTelegramBackupGateway().apply {
+            uncertainIds.add("item-switch")
+            searchIncompleteCursor = 500L
+            accountCtx = 101L to 42L
+        }
+        val engine = SequentialBackupEngine(
+            syncStateDao = db.syncStateDao(),
+            backupLeaseDao = db.backupLeaseDao(),
+            uploadFileStager = switchStager,
+            telegramBackupGateway = switchGateway,
+            nowMsProvider = { 10_000L },
+            uploadReconciliationDao = db.uploadReconciliationDao()
+        )
+        seedQueued("item-switch", "content://media/external/images/media/903", 1000L)
+
+        engine.runSequentialDrain("worker-1")
+        engine.runSequentialDrain("worker-2")
+        val saved101 = db.uploadReconciliationDao().getByMediaId("item-switch")!!
+        assertEquals(101L, saved101.accountUserId)
+        assertEquals(42L, saved101.chatId)
+        assertEquals(500L, saved101.nextCursorMessageId)
+
+        // Switch Telegram account -> must start from cursor 0L, not 500L!
+        switchGateway.accountCtx = 202L to 84L
+        switchGateway.reconcileMode = FakeTelegramBackupGateway.ReconcileMode.MATCHED
+        switchGateway.searchIncompleteCursor = 0L
+        engine.runSequentialDrain("worker-3")
+        assertEquals(listOf(0L, 0L), switchGateway.reconCursorsSeen)
+    }
+
     private suspend fun seedQueued(id: String, uri: String, takenAt: Long) {
         db.mediaDao().upsertLocalMedia(
             LocalMediaDiscovery(id, uri, MediaType.IMAGE, "$id.jpg", "image/jpeg", 1024L, 100, 100, 0L, takenAt)
@@ -383,6 +416,10 @@ class SequentialBackupEngineTest {
         var searchIncompleteCursor: Long = 0L
         var terminalError: AppError? = null
         val reconCursorsSeen = mutableListOf<Long>()
+        var accountCtx: Pair<Long, Long> = 101L to 42L
+
+        override suspend fun resolveRecoveryAccountContext(): Outcome<Pair<Long, Long>, AppError> =
+            Outcome.Success(accountCtx)
 
         override suspend fun findBackupByCorrelationToken(
             correlationToken: String,

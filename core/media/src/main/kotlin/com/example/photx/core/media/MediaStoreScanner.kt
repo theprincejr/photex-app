@@ -124,6 +124,9 @@ internal class AndroidMediaStoreScanner(
             @Suppress("DEPRECATION")
             columns += MediaStore.MediaColumns.DATA
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            columns += MediaStore.MediaColumns.GENERATION_MODIFIED
+        }
         columns += MediaStore.MediaColumns.BUCKET_ID
         columns += MediaStore.MediaColumns.BUCKET_DISPLAY_NAME
         if (mediaType == MediaType.VIDEO) {
@@ -156,7 +159,13 @@ internal class AndroidMediaStoreScanner(
             relativePath = normalizeRelativePath(rawRelativePath),
             bucketId = readNonBlankString(cursor, cols.bucketIdIdx).orEmpty(),
             bucketDisplayName = readNonBlankString(cursor, cols.bucketDisplayNameIdx).orEmpty(),
-            volumeName = readNonBlankString(cursor, cols.volumeNameIdx).orEmpty()
+            volumeName = readNonBlankString(cursor, cols.volumeNameIdx).orEmpty(),
+            dateModifiedEpochMs = readNonNegativeLong(cursor, cols.modifiedIdx) * MILLIS_PER_SECOND,
+            generationModified = if (cols.generationModifiedIdx >= 0 && !cursor.isNull(cols.generationModifiedIdx)) {
+                cursor.getLong(cols.generationModifiedIdx)
+            } else {
+                null
+            }
         )
     }
 
@@ -209,6 +218,11 @@ internal class AndroidMediaStoreScanner(
         }
         val bucketIdIdx: Int = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_ID)
         val bucketDisplayNameIdx: Int = cursor.getColumnIndex(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+        val generationModifiedIdx: Int = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            cursor.getColumnIndex(MediaStore.MediaColumns.GENERATION_MODIFIED)
+        } else {
+            -1
+        }
 
         @Suppress("DEPRECATION")
         val dataIdx: Int = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)

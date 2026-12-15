@@ -232,8 +232,21 @@ internal class AndroidMediaStoreRestorer(
             val uri = runCatching { Uri.parse(contentUri) }.getOrNull()
                 ?: return@withContext Outcome.Failure(AppError.Validation("Invalid MediaStore URI for cleanup."))
             try {
-                context.contentResolver.delete(uri, null, null)
-                Outcome.Success(Unit)
+                val deleted = context.contentResolver.delete(uri, null, null)
+                val stillExists = deleted <= 0 && (
+                    context.contentResolver.query(
+                        uri,
+                        arrayOf(MediaStore.Images.Media._ID),
+                        null,
+                        null,
+                        null
+                    )?.use { it.moveToFirst() } == true
+                    )
+                if (stillExists) {
+                    Outcome.Failure(AppError.Io("MediaStore URI $contentUri still exists after cleanup."))
+                } else {
+                    Outcome.Success(Unit)
+                }
             } catch (securityError: SecurityException) {
                 Outcome.Failure(AppError.Io("Failed to clean up MediaStore URI $contentUri.", cause = securityError))
             }

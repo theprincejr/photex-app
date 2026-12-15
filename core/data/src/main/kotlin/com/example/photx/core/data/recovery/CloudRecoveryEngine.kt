@@ -12,11 +12,13 @@ import com.example.photx.core.database.RecoveryPageCommitResult
 import com.example.photx.core.database.RecoveryPageItemAction
 import com.example.photx.core.database.RecoverySessionDao
 import com.example.photx.core.database.RecoverySessionEntity
+import com.example.photx.core.database.VerifiedLocalPromotionEvidence
 import com.example.photx.core.domain.backup.TelegramBackupGateway
 import com.example.photx.core.domain.backup.TelegramConfirmedBackup
 import com.example.photx.core.domain.backup.isRetryableTelegramError
 import com.example.photx.core.domain.recovery.RecoveryRepository
 import com.example.photx.core.domain.recovery.RecoverySession
+import com.example.photx.core.media.MediaUriExistenceProbe
 import com.example.photx.core.media.UploadFileStager
 import com.example.photx.core.model.RecoveryStatus
 import com.example.photx.core.model.SyncState
@@ -45,6 +47,7 @@ internal class CloudRecoveryEngine(
     private val pageSize: Int = DEFAULT_PAGE_SIZE,
     private val maxPagesPerBatch: Int = DEFAULT_MAX_PAGES_PER_BATCH,
     private val leaseDurationMs: Long = DEFAULT_LEASE_DURATION_MS,
+    private val uriExistenceProbe: MediaUriExistenceProbe? = null,
     private val scheduleContinuation: suspend () -> Unit = {},
     private val isContinuationScheduled: suspend () -> Boolean = { false }
 ) : RecoveryRepository {
@@ -55,6 +58,7 @@ internal class CloudRecoveryEngine(
         telegramBackupGateway: TelegramBackupGateway,
         uploadFileStager: UploadFileStager,
         dispatcherProvider: DispatcherProvider,
+        uriExistenceProbe: MediaUriExistenceProbe,
         continuationScheduler: CloudRecoveryContinuationScheduler
     ) : this(
         mediaDao = mediaDao,
@@ -63,6 +67,7 @@ internal class CloudRecoveryEngine(
         uploadFileStager = uploadFileStager,
         dispatcherProvider = dispatcherProvider,
         nowMsProvider = { System.currentTimeMillis() },
+        uriExistenceProbe = uriExistenceProbe,
         scheduleContinuation = { continuationScheduler.enqueueContinuation() },
         isContinuationScheduled = { continuationScheduler.hasActiveOrEnqueuedWork() }
     )
@@ -185,7 +190,7 @@ internal class CloudRecoveryEngine(
         }
         val page = (pageOutcome as Outcome.Success).value
         val pageHighWater = if (session.highWaterMessageId == 0L) {
-            page.backups.maxOfOrNull { it.messageId } ?: 0L
+            maxOf(page.newestRawMessageId, page.backups.maxOfOrNull { it.messageId } ?: 0L)
         } else {
             session.highWaterMessageId
         }
@@ -237,8 +242,12 @@ internal class CloudRecoveryEngine(
             if (inCatchUp && highWaterMessageId > 0L && backup.messageId <= highWaterMessageId) {
                 continue
             }
-            val discovered = backup.toCloudOnlyEntity()
+            val discovered = backup.toCloudOnlyEntity(
+                fallbackNowMs = nowMsProvider(),
+                accountUserId = accountUserId
+            )
             val existing = mediaDao.findCanonicalMatchForRecovery(
+                accountUserId = accountUserId,
                 correlationToken = discovered.uploadCorrelationToken,
                 chatId = backup.chatId,
                 messageId = backup.messageId,
@@ -268,21 +277,24 @@ internal class CloudRecoveryEngine(
             existing == null || freshSha == null -> RecoveryPageItemAction(
                 cloudMessageId = backup.messageId,
                 discoveredEntity = discovered,
-                verifiedLocalMatchId = null,
+                promotionEvidence = null,
                 conflict = null
             )
 
             freshSha.equals(backup.metadata.sha256, ignoreCase = true) -> RecoveryPageItemAction(
                 cloudMessageId = backup.messageId,
                 discoveredEntity = discovered,
-                verifiedLocalMatchId = existing.id,
+                promotionEvidence = VerifiedLocalPromotionEvidence(
+                    localMediaId = existing.id,
+                    verifiedLocalSha256 = freshSha
+                ),
                 conflict = null
             )
 
             else -> RecoveryPageItemAction(
                 cloudMessageId = backup.messageId,
                 discoveredEntity = discovered,
-                verifiedLocalMatchId = null,
+                promotionEvidence = null,
                 conflict = RecoveryIntegrityConflictEntity(
                     id = "$accountUserId:$chatId:${backup.messageId}:${existing.id}",
                     accountUserId = accountUserId,
@@ -306,12 +318,18 @@ internal class CloudRecoveryEngine(
             existing.syncState in PROMOTABLE_LOCAL_STATES &&
             stager != null
         if (!eligible) return null
+        val beforeLive = uriExistenceProbe?.readSourceFingerprint(localUri!!)
         val freshSha = (stager!!.computeSha256(localUri!!) as? Outcome.Success)?.value
+        val afterLive = uriExistenceProbe?.readSourceFingerprint(localUri)
         val latest = mediaDao.getById(existing!!.id)
+        val liveStable = (beforeLive == null && afterLive == null) || beforeLive == afterLive
         val sourceStable = latest != null &&
             latest.localUri == existing.localUri &&
             latest.sizeBytes == existing.sizeBytes &&
-            latest.takenAt == existing.takenAt
+            latest.takenAt == existing.takenAt &&
+            latest.dateModifiedEpochMs == existing.dateModifiedEpochMs &&
+            latest.generationModified == existing.generationModified &&
+            liveStable
         return freshSha?.takeIf { sourceStable && it.isNotBlank() }
     }
 
@@ -323,15 +341,13 @@ internal class CloudRecoveryEngine(
         val reachedPageEnd = rawNextCursor <= 0L || rawNextCursor == session.nextCursorMessageId
         val inCatchUp = session.inCatchUpPhase
         val hasHighWater = session.highWaterMessageId > 0L
-        val reachedCatchUpBoundary = inCatchUp &&
-            hasHighWater &&
-            backups.any { it.messageId <= session.highWaterMessageId }
+        val needsCatchUp = hasHighWater && (session.nextCursorMessageId > 0L || backups.isEmpty())
 
         return when {
-            inCatchUp && (reachedPageEnd || reachedCatchUpBoundary) ->
+            inCatchUp && (reachedPageEnd || isCatchUpBoundaryReached(session, rawNextCursor, backups)) ->
                 NextStep(nextCursor = 0L, inCatchUpPhase = true, nextStatus = RecoveryStatus.COMPLETED)
 
-            !inCatchUp && reachedPageEnd && hasHighWater ->
+            !inCatchUp && reachedPageEnd && needsCatchUp ->
                 NextStep(nextCursor = 0L, inCatchUpPhase = true, nextStatus = RecoveryStatus.RUNNING)
 
             !inCatchUp && reachedPageEnd ->
@@ -345,6 +361,13 @@ internal class CloudRecoveryEngine(
                 )
         }
     }
+
+    private fun isCatchUpBoundaryReached(
+        session: RecoverySessionEntity,
+        rawNextCursor: Long,
+        backups: List<TelegramConfirmedBackup>
+    ): Boolean = session.highWaterMessageId > 0L &&
+        (rawNextCursor <= session.highWaterMessageId || backups.any { it.messageId <= session.highWaterMessageId })
 
     override suspend fun reconcilePendingRecoveryContinuations(): Int = withContext(dispatcherProvider.io) {
         val resumable = recoverySessionDao.findResumableUnownedSessions(nowMsProvider())

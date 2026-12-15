@@ -31,7 +31,9 @@ public data class LocalMediaDiscovery(
     val height: Int,
     val durationMs: Long,
     val takenAt: Long,
-    val folderId: String? = null
+    val folderId: String? = null,
+    val dateModifiedEpochMs: Long = 0L,
+    val generationModified: Long? = null
 ) {
     init {
         require(id.isNotBlank()) { "LocalMediaDiscovery id must not be blank." }
@@ -56,7 +58,9 @@ public data class LocalMediaDiscovery(
         durationMs = durationMs,
         takenAt = takenAt,
         syncState = SyncState.LOCAL_ONLY,
-        folderId = folderId
+        folderId = folderId,
+        dateModifiedEpochMs = dateModifiedEpochMs,
+        generationModified = generationModified
     )
 
     internal fun toMetadataPatch(existingId: String): LocalMediaPatch = LocalMediaPatch(
@@ -69,7 +73,9 @@ public data class LocalMediaDiscovery(
         height = height,
         durationMs = durationMs,
         takenAt = takenAt,
-        folderId = folderId
+        folderId = folderId,
+        dateModifiedEpochMs = dateModifiedEpochMs,
+        generationModified = generationModified
     )
 }
 
@@ -97,8 +103,24 @@ public data class LocalMediaPatch internal constructor(
     @ColumnInfo(name = "taken_at")
     val takenAt: Long,
     @ColumnInfo(name = "folder_id")
-    val folderId: String? = null
+    val folderId: String? = null,
+    @ColumnInfo(name = "date_modified_ms")
+    val dateModifiedEpochMs: Long = 0L,
+    @ColumnInfo(name = "generation_modified")
+    val generationModified: Long? = null
 )
+
+/**
+ * Validated evidence proving that [localMediaId]'s actual current local file bytes hash to
+ * [verifiedLocalSha256] matching the remote `#photx v1` backup. Local promotion is impossible
+ * without this evidence.
+ */
+public data class VerifiedLocalPromotionEvidence(val localMediaId: String, val verifiedLocalSha256: String) {
+    init {
+        require(localMediaId.isNotBlank()) { "localMediaId must not be blank." }
+        require(verifiedLocalSha256.isNotBlank()) { "verifiedLocalSha256 must not be blank." }
+    }
+}
 
 /**
  * Typed result describing whether [MediaDao.upsertLocalMedia] created a new `LOCAL_ONLY` row
@@ -181,7 +203,10 @@ public abstract class MediaDao {
             )
         }
         updateLocalMetadataPatch(discovery.toMetadataPatch(existingId = target.id))
-        if (target.sizeBytes != discovery.sizeBytes || target.takenAt != discovery.takenAt) {
+        val baseChanged = target.sizeBytes != discovery.sizeBytes || target.takenAt != discovery.takenAt
+        val modChanged = target.dateModifiedEpochMs != discovery.dateModifiedEpochMs ||
+            target.generationModified != discovery.generationModified
+        if (baseChanged || modChanged) {
             clearSha256OnSourceChange(target.id)
         }
         return LocalMediaUpsertResult.MetadataUpdated(target.id)
@@ -275,16 +300,21 @@ public abstract class MediaDao {
     @Transaction
     public open suspend fun upsertDiscoveredCloudOnly(
         discovered: MediaItemEntity,
-        allowLocalPromotion: Boolean = true
+        promotionEvidence: VerifiedLocalPromotionEvidence? = null
     ): CloudOnlyUpsertResult {
         val existing = resolveCanonicalExistingForDiscovery(discovered)
+        val evidenceValid = promotionEvidence != null &&
+            existing != null &&
+            promotionEvidence.localMediaId == existing.id &&
+            !discovered.sha256.isNullOrBlank() &&
+            promotionEvidence.verifiedLocalSha256.equals(discovered.sha256, ignoreCase = true)
         return when {
             existing == null -> {
                 insertLocalIgnore(discovered)
                 CloudOnlyUpsertResult.INSERTED_CLOUD_ONLY
             }
 
-            allowLocalPromotion && canPromoteLocalMatch(existing, discovered) -> {
+            evidenceValid && canPromoteLocalMatch(existing, discovered) -> {
                 val validation = SyncStateTransitionValidator.validateReconciliation(
                     from = existing.syncState,
                     to = SyncState.SYNCED,
@@ -319,29 +349,44 @@ public abstract class MediaDao {
     }
 
     public suspend fun findCanonicalMatchForRecovery(
+        accountUserId: Long,
         correlationToken: String?,
         chatId: Long,
         messageId: Long,
         sha256: String
     ): MediaItemEntity? {
         val byToken = correlationToken?.takeIf { it.isNotBlank() }?.let { findByCorrelationToken(it) }
+            ?.takeIf { it.matchesAccountScope(accountUserId) }
         val byRef = findByTelegramRef(chatId, messageId)
-        val bySha = sha256.takeIf { it.isNotBlank() }?.let { findBySha256(it).firstOrNull() }
+            ?.takeIf { it.matchesAccountScope(accountUserId) }
+        val bySha = sha256.takeIf { it.isNotBlank() }?.let {
+            findBySha256(it).firstOrNull { candidate -> candidate.matchesAccountScope(accountUserId) }
+        }
         val matched = byToken ?: byRef ?: bySha ?: return null
         val canonicalId = matched.dedupCanonicalId
         return if (canonicalId != null) getById(canonicalId) ?: matched else matched
     }
 
+    private fun MediaItemEntity.matchesAccountScope(accountUserId: Long): Boolean =
+        syncState in setOf(SyncState.LOCAL_ONLY, SyncState.QUEUED, SyncState.FAILED) ||
+            telegramAccountUserId == null ||
+            telegramAccountUserId == accountUserId
+
     private suspend fun resolveCanonicalExistingForDiscovery(discovered: MediaItemEntity): MediaItemEntity? {
+        val scopeId = discovered.telegramAccountUserId
         val byToken = discovered.uploadCorrelationToken?.takeIf { it.isNotBlank() }?.let {
             findByCorrelationToken(it)
-        }
+        }?.takeIf { scopeId == null || it.matchesAccountScope(scopeId) }
         val byRef = if (discovered.telegramChatId != null && discovered.telegramMessageId != null) {
             findByTelegramRef(discovered.telegramChatId, discovered.telegramMessageId)
         } else {
             null
+        }?.takeIf { scopeId == null || it.matchesAccountScope(scopeId) }
+        val bySha = discovered.sha256?.takeIf { it.isNotBlank() }?.let {
+            findBySha256(it).firstOrNull { candidate ->
+                scopeId == null || candidate.matchesAccountScope(scopeId)
+            }
         }
-        val bySha = discovered.sha256?.takeIf { it.isNotBlank() }?.let { findBySha256(it).firstOrNull() }
         val matched = byToken ?: byRef ?: bySha ?: return null
         val canonicalId = matched.dedupCanonicalId
         return if (canonicalId != null) getById(canonicalId) ?: matched else matched

@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.photx.core.common.AppError
 import com.example.photx.core.common.DispatcherProvider
 import com.example.photx.core.common.Outcome
+import com.example.photx.core.data.recovery.CloudRecoveryEngine
 import com.example.photx.core.database.FolderBackupPreferenceEntity
 import com.example.photx.core.database.PhotxDatabase
 import com.example.photx.core.database.di.PhotxMediaDaos
@@ -154,7 +155,14 @@ class CloudCatalogueDeduplicationTest {
             telegramBackupGateway = gateway,
             thumbnailCacheDir = thumbDir,
             folderBackupDao = db.folderBackupDao(),
-            uploadFileStager = stager
+            uploadFileStager = stager,
+            recoveryRepository = CloudRecoveryEngine(
+                mediaDao = db.mediaDao(),
+                recoverySessionDao = db.recoverySessionDao(),
+                telegramBackupGateway = gateway,
+                uploadFileStager = stager,
+                dispatcherProvider = dispatchers
+            )
         )
     }
 

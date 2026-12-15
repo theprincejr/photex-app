@@ -97,6 +97,7 @@ public object DataModule {
         backupScheduler: BackupScheduler,
         uploadFileStager: UploadFileStager,
         pendingRestoreDao: PendingRestoreDao,
+        recoveryRepository: RecoveryRepository,
         dispatcherProvider: DispatcherProvider
     ): GalleryRepository = DefaultGalleryRepository(
         daos = daos,
@@ -110,7 +111,8 @@ public object DataModule {
         folderBackupDao = folderBackupDao,
         backupScheduler = backupScheduler,
         uploadFileStager = uploadFileStager,
-        pendingRestoreDao = pendingRestoreDao
+        pendingRestoreDao = pendingRestoreDao,
+        recoveryRepository = recoveryRepository
     )
 
     @Provides
@@ -131,6 +133,7 @@ public object DataModule {
         recoverySessionDao: RecoverySessionDao,
         telegramBackupGateway: TelegramBackupGateway,
         uploadFileStager: UploadFileStager,
+        mediaServices: PhotxMediaServices,
         dispatcherProvider: DispatcherProvider,
         workManager: WorkManager
     ): RecoveryRepository = CloudRecoveryEngine(
@@ -139,6 +142,7 @@ public object DataModule {
         telegramBackupGateway = telegramBackupGateway,
         uploadFileStager = uploadFileStager,
         dispatcherProvider = dispatcherProvider,
+        uriExistenceProbe = mediaServices.uriExistenceProbe,
         continuationScheduler = WorkManagerCloudRecoveryScheduler(workManager)
     )
 }

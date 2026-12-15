@@ -133,7 +133,8 @@ internal class TdlibBackupGateway(
                     TelegramDiscoveryPage(
                         backups = validBackups,
                         nextFromMessageId = pageOutcome.value.nextFromMessageId,
-                        ignoredNonPhotxCount = ignoredCount
+                        ignoredNonPhotxCount = ignoredCount,
+                        newestRawMessageId = pageOutcome.value.messages.maxOfOrNull { it.messageId } ?: 0L
                     )
                 )
             }

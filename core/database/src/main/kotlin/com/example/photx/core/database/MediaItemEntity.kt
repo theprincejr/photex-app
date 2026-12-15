@@ -76,7 +76,13 @@ public data class MediaItemEntity(
     @ColumnInfo(name = "folder_id")
     val folderId: String? = null,
     @ColumnInfo(name = "queue_origin", defaultValue = "'MANUAL'")
-    val queueOrigin: QueueOrigin = QueueOrigin.MANUAL
+    val queueOrigin: QueueOrigin = QueueOrigin.MANUAL,
+    @ColumnInfo(name = "date_modified_ms", defaultValue = "0")
+    val dateModifiedEpochMs: Long = 0L,
+    @ColumnInfo(name = "generation_modified")
+    val generationModified: Long? = null,
+    @ColumnInfo(name = "telegram_account_user_id")
+    val telegramAccountUserId: Long? = null
 ) {
     init {
         require(id.isNotBlank()) { "MediaItemEntity id must not be blank." }

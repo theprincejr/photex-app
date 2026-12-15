@@ -18,7 +18,9 @@ public data class ScannedMediaItem(
     val relativePath: String,
     val bucketId: String = "",
     val bucketDisplayName: String = "",
-    val volumeName: String = ""
+    val volumeName: String = "",
+    val dateModifiedEpochMs: Long = 0L,
+    val generationModified: Long? = null
 ) {
     /**
      * Collision-safe folder identifier combining volume name and MediaStore bucket ID,
@@ -53,3 +55,13 @@ public enum class MediaUriStatus {
     /** Access failed due to permissions or transient I/O; must never be treated as deleted. */
     ACCESS_RESTRICTED
 }
+
+/**
+ * Live local-source fingerprint captured before and re-verified after fresh SHA-256 hashing.
+ */
+public data class LocalSourceFingerprint(
+    val localUri: String,
+    val sizeBytes: Long,
+    val dateModifiedEpochMs: Long,
+    val generationModified: Long? = null
+)

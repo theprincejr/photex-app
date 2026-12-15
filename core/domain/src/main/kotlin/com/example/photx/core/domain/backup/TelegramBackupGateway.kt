@@ -101,7 +101,8 @@ public fun isRetryableTelegramError(error: AppError): Boolean = when (error) {
 public data class TelegramDiscoveryPage(
     public val backups: List<TelegramConfirmedBackup>,
     public val nextFromMessageId: Long,
-    public val ignoredNonPhotxCount: Int = 0
+    public val ignoredNonPhotxCount: Int = 0,
+    public val newestRawMessageId: Long = backups.maxOfOrNull { it.messageId } ?: 0L
 )
 
 /**

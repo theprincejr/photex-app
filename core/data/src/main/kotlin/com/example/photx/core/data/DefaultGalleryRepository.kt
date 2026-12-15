@@ -37,12 +37,14 @@ import com.example.photx.core.domain.gallery.GalleryRepository
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.domain.gallery.MediaScanScope
 import com.example.photx.core.domain.gallery.RestoreToDeviceResult
+import com.example.photx.core.domain.recovery.RecoveryRepository
 import com.example.photx.core.media.MediaStoreRestorer
 import com.example.photx.core.media.MediaUriStatus
 import com.example.photx.core.media.ScannedMediaItem
 import com.example.photx.core.media.UploadFileStager
 import com.example.photx.core.media.di.PhotxMediaServices
 import com.example.photx.core.model.MediaType
+import com.example.photx.core.model.RecoveryStatus
 import com.example.photx.core.model.SyncState
 import java.io.File
 import java.util.UUID
@@ -71,7 +73,8 @@ internal class DefaultGalleryRepository(
     private val folderBackupDao: FolderBackupDao? = null,
     private val backupScheduler: BackupScheduler? = null,
     private val uploadFileStager: UploadFileStager? = null,
-    private val pendingRestoreDao: PendingRestoreDao? = null
+    private val pendingRestoreDao: PendingRestoreDao? = null,
+    private val recoveryRepository: RecoveryRepository? = null
 ) : GalleryRepository {
     private val mediaDao: MediaDao = daos.mediaDao
     private val syncStateDao: SyncStateDao = daos.syncStateDao
@@ -491,52 +494,30 @@ internal class DefaultGalleryRepository(
 
     override suspend fun discoverCloudOnlyMedia(): Outcome<CloudDiscoverySummary, AppError> = reconcileMutex.withLock {
         withContext(dispatcherProvider.io) {
-            val gateway = telegramBackupGateway
+            val engine = recoveryRepository
                 ?: return@withContext Outcome.Failure(
-                    AppError.Unexpected("Telegram backup gateway is unavailable.")
+                    AppError.Unexpected("Cloud recovery engine is unavailable.")
                 )
             backfillMissingLocalSha256()
-            var cursor = 0L
-            var discovered = 0
-            var matched = 0
-            var matchedLocalPromoted = 0
-            var duplicateSkipped = 0
-            var inserted = 0
-            var ignored = 0
-
-            for (pageIndex in 0 until CLOUD_DISCOVERY_MAX_PAGES) {
-                val page = when (
-                    val pageOutcome = gateway.discoverBackedUpDocuments(
-                        cursor,
-                        CLOUD_DISCOVERY_PAGE_SIZE
-                    )
-                ) {
-                    is Outcome.Failure -> return@withContext Outcome.Failure(pageOutcome.error)
-                    is Outcome.Success -> pageOutcome.value
-                }
-                ignored += page.ignoredNonPhotxCount
-                page.backups.forEach { backup ->
-                    discovered += 1
-                    when (mediaDao.upsertDiscoveredCloudOnly(backup.toCloudOnlyEntity(clockMillis()))) {
-                        CloudOnlyUpsertResult.MATCHED_EXISTING -> matched += 1
-                        CloudOnlyUpsertResult.MATCHED_LOCAL_PROMOTED -> matchedLocalPromoted += 1
-                        CloudOnlyUpsertResult.DUPLICATE_CLOUD_SKIPPED -> duplicateSkipped += 1
-                        CloudOnlyUpsertResult.INSERTED_CLOUD_ONLY -> inserted += 1
-                    }
-                }
-                if (page.nextFromMessageId == 0L || page.nextFromMessageId == cursor) break
-                cursor = page.nextFromMessageId
+            var session = when (val batch = engine.runCloudRecoveryBatch()) {
+                is Outcome.Failure -> return@withContext batch
+                is Outcome.Success -> batch.value
             }
-
+            while (session.status == RecoveryStatus.RUNNING) {
+                session = when (val nextBatch = engine.runCloudRecoveryBatch()) {
+                    is Outcome.Failure -> return@withContext nextBatch
+                    is Outcome.Success -> nextBatch.value
+                }
+            }
             ensureMissingCloudThumbnails()
             Outcome.Success(
                 CloudDiscoverySummary(
-                    discoveredCount = discovered,
-                    matchedExistingCount = matched,
-                    matchedLocalPromotedCount = matchedLocalPromoted,
-                    duplicateCloudSkippedCount = duplicateSkipped,
-                    insertedCloudOnlyCount = inserted,
-                    ignoredNonPhotxCount = ignored
+                    discoveredCount = session.discoveredCount,
+                    matchedExistingCount = session.matchedExistingCount,
+                    matchedLocalPromotedCount = session.matchedLocalPromotedCount,
+                    duplicateCloudSkippedCount = session.duplicateSkippedCount,
+                    insertedCloudOnlyCount = session.insertedCloudOnlyCount,
+                    ignoredNonPhotxCount = session.ignoredNonPhotxCount
                 )
             )
         }
@@ -844,7 +825,7 @@ internal class DefaultGalleryRepository(
             )
         ) {
             is Outcome.Failure -> {
-                pendingRestoreDao?.deleteByMediaId(item.id)
+                cleanupPendingRestoreIfAbsent(item, markerName, expectedSha, restorer)
                 return insertResult
             }
 
@@ -860,6 +841,22 @@ internal class DefaultGalleryRepository(
             restoredUri = restoredUri,
             restorer = restorer
         )
+    }
+
+    private suspend fun cleanupPendingRestoreIfAbsent(
+        item: MediaItemEntity,
+        markerName: String,
+        expectedSha: String,
+        restorer: MediaStoreRestorer
+    ) {
+        val markerCheck = restorer.findRestoredMediaByMarker(
+            recoveryMarkerName = markerName,
+            expectedSha256 = expectedSha,
+            expectedByteCount = item.sizeBytes
+        )
+        if (markerCheck is Outcome.Success && markerCheck.value == null) {
+            pendingRestoreDao?.deleteByMediaId(item.id)
+        }
     }
 
     private suspend fun resolveExistingPendingRestoreUri(

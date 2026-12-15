@@ -41,7 +41,9 @@ internal fun ScannedMediaItem.toLocalDiscovery(existingId: String? = null): Loca
     height = height,
     durationMs = durationMs,
     takenAt = takenAt,
-    folderId = resolvedFolderId()
+    folderId = resolvedFolderId(),
+    dateModifiedEpochMs = dateModifiedEpochMs,
+    generationModified = generationModified
 )
 
 internal fun LocalTrackedSnapshot.matchesScannedMetadata(scanned: ScannedMediaItem): Boolean =
@@ -56,7 +58,8 @@ internal fun LocalTrackedSnapshot.matchesScannedMetadata(scanned: ScannedMediaIt
         folderId == scanned.resolvedFolderId()
 
 internal fun TelegramConfirmedBackup.toCloudOnlyEntity(
-    fallbackNowMs: Long = System.currentTimeMillis()
+    fallbackNowMs: Long = System.currentTimeMillis(),
+    accountUserId: Long? = null
 ): MediaItemEntity {
     val stableCloudId = UUID.nameUUIDFromBytes("tg:$chatId:$messageId".toByteArray()).toString()
     val inferredType = if (mimeType.startsWith("video/", ignoreCase = true)) {
@@ -83,6 +86,7 @@ internal fun TelegramConfirmedBackup.toCloudOnlyEntity(
         takenAt = if (dateSeconds > 0L) dateSeconds * 1_000L else fallbackNowMs,
         syncState = SyncState.CLOUD_ONLY,
         uploadCorrelationToken = metadata.correlationToken,
-        uploadAttemptUncertain = false
+        uploadAttemptUncertain = false,
+        telegramAccountUserId = accountUserId
     )
 }

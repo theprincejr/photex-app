@@ -97,6 +97,9 @@ public object PhotxDatabaseMigrations {
 
     public val MIGRATION_4_5: Migration = object : Migration(4, 5) {
         override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE media_items ADD COLUMN date_modified_ms INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE media_items ADD COLUMN generation_modified INTEGER")
+            db.execSQL("ALTER TABLE media_items ADD COLUMN telegram_account_user_id INTEGER")
             db.execSQL(
                 "CREATE TABLE IF NOT EXISTS recovery_sessions (" +
                     "session_id TEXT NOT NULL PRIMARY KEY, " +

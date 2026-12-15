@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.photx.core.common.AppError
 import com.example.photx.core.common.DispatcherProvider
 import com.example.photx.core.common.Outcome
+import com.example.photx.core.data.recovery.CloudRecoveryEngine
 import com.example.photx.core.database.PhotxDatabase
 import com.example.photx.core.database.TelegramBackupRef
 import com.example.photx.core.database.di.PhotxMediaDaos
@@ -119,7 +120,14 @@ class CloudOnlyAndThumbnailTest {
             activeUploadRegistry = ActiveUploadRegistry { ActiveUploadSnapshot.Authoritative(emptySet(), 1L) },
             dispatcherProvider = dispatchers,
             telegramBackupGateway = gateway,
-            thumbnailCacheDir = thumbDir
+            thumbnailCacheDir = thumbDir,
+            recoveryRepository = CloudRecoveryEngine(
+                mediaDao = db.mediaDao(),
+                recoverySessionDao = db.recoverySessionDao(),
+                telegramBackupGateway = gateway,
+                uploadFileStager = null,
+                dispatcherProvider = dispatchers
+            )
         )
     }
 

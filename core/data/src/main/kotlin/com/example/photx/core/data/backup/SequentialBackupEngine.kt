@@ -141,6 +141,7 @@ internal class SequentialBackupEngine(
         }
     }
 
+    @Suppress("ReturnCount")
     private suspend fun reconcileSingleUncertainItem(item: MediaItemEntity, pendingIds: MutableList<String>): Boolean {
         val token = item.uploadCorrelationToken
         val sha256 = item.sha256
@@ -148,9 +149,23 @@ internal class SequentialBackupEngine(
             pendingIds.add(item.id)
             return false
         }
+        val (accountUserId, chatId) = when (
+            val ctx = telegramBackupGateway.resolveRecoveryAccountContext()
+        ) {
+            is com.example.photx.core.common.Outcome.Failure -> {
+                pendingIds.add(item.id)
+                return !com.example.photx.core.domain.backup.isRetryableTelegramError(ctx.error)
+            }
+
+            is com.example.photx.core.common.Outcome.Success -> ctx.value
+        }
         val savedProgress = uploadReconciliationDao?.getByMediaId(item.id)
         val resumeCursor = savedProgress
-            ?.takeIf { it.correlationToken == token }
+            ?.takeIf {
+                it.correlationToken == token &&
+                    it.accountUserId == accountUserId &&
+                    it.chatId == chatId
+            }
             ?.nextCursorMessageId
             ?: 0L
         val recon = telegramBackupGateway.findBackupByCorrelationToken(
@@ -161,18 +176,23 @@ internal class SequentialBackupEngine(
             fromMessageId = resumeCursor
         )
         return handleUncertainReconciliationOutcome(
-            item,
-            token,
-            sha256,
-            savedProgress?.searchStage,
-            resumeCursor,
-            recon,
-            pendingIds
+            item = item,
+            accountUserId = accountUserId,
+            chatId = chatId,
+            token = token,
+            sha256 = sha256,
+            savedStage = savedProgress?.searchStage,
+            resumeCursor = resumeCursor,
+            recon = recon,
+            pendingIds = pendingIds
         )
     }
 
+    @Suppress("LongParameterList")
     private suspend fun handleUncertainReconciliationOutcome(
         item: MediaItemEntity,
+        accountUserId: Long,
+        chatId: Long,
         token: String,
         sha256: String,
         savedStage: String?,
@@ -204,8 +224,8 @@ internal class SequentialBackupEngine(
                     UploadReconciliationEntity(
                         mediaId = item.id,
                         correlationToken = token,
-                        accountUserId = item.telegramChatId ?: 0L,
-                        chatId = item.telegramChatId ?: 0L,
+                        accountUserId = accountUserId,
+                        chatId = chatId,
                         searchStage = "SAVED_MESSAGES_HISTORY",
                         nextCursorMessageId = recon.nextCursor,
                         lastAttemptEpochMs = nowMsProvider(),
@@ -221,8 +241,8 @@ internal class SequentialBackupEngine(
                     UploadReconciliationEntity(
                         mediaId = item.id,
                         correlationToken = token,
-                        accountUserId = item.telegramChatId ?: 0L,
-                        chatId = item.telegramChatId ?: 0L,
+                        accountUserId = accountUserId,
+                        chatId = chatId,
                         searchStage = savedStage ?: "SAVED_MESSAGES_HISTORY",
                         nextCursorMessageId = resumeCursor,
                         lastAttemptEpochMs = nowMsProvider(),

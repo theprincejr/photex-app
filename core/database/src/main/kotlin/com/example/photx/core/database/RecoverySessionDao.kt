@@ -23,7 +23,7 @@ public sealed interface RecoveryPageCommitResult {
 public data class RecoveryPageItemAction(
     val cloudMessageId: Long,
     val discoveredEntity: MediaItemEntity,
-    val verifiedLocalMatchId: String? = null,
+    val promotionEvidence: VerifiedLocalPromotionEvidence? = null,
     val conflict: RecoveryIntegrityConflictEntity? = null
 )
 
@@ -31,6 +31,9 @@ public data class RecoveryPageItemAction(
 @Suppress("TooManyFunctions")
 public abstract class RecoverySessionDao {
     private class FencedRollbackException : RuntimeException()
+
+    @Query("DELETE FROM processed_recovery_messages WHERE account_user_id = :accountUserId AND chat_id = :chatId")
+    protected abstract suspend fun deleteProcessedMessagesForAccount(accountUserId: Long, chatId: Long): Int
 
     @Query("SELECT * FROM recovery_sessions ORDER BY updated_at_epoch_ms DESC LIMIT 1")
     public abstract fun observeLatestSession(): Flow<RecoverySessionEntity?>
@@ -109,6 +112,7 @@ public abstract class RecoverySessionDao {
             "integrity_conflict_count = integrity_conflict_count + :integrityConflictDelta, " +
             "failed_count = failed_count + :failedDelta, " +
             "lease_expires_at_epoch_ms = :newExpiresAtEpochMs, " +
+            "lease_owner = CASE WHEN :isCompleted = 1 THEN NULL ELSE lease_owner END, " +
             "updated_at_epoch_ms = :nowEpochMs, " +
             "completed_at_epoch_ms = CASE WHEN :isCompleted = 1 THEN :nowEpochMs ELSE completed_at_epoch_ms END " +
             "WHERE session_id = :sessionId AND lease_owner = :leaseOwner " +
@@ -185,6 +189,9 @@ public abstract class RecoverySessionDao {
         val shouldReset = restartFromScratch ||
             existing?.status == RecoveryStatus.IDLE ||
             existing?.status == RecoveryStatus.COMPLETED
+        if (shouldReset) {
+            deleteProcessedMessagesForAccount(accountUserId, chatId)
+        }
         val updated = acquireLeaseCas(
             sessionId = sessionId,
             owner = owner,
@@ -300,8 +307,12 @@ public abstract class RecoverySessionDao {
                     matchedExisting += 1
                 }
             } else {
-                val allowPromo = action.verifiedLocalMatchId != null
-                when (mediaDao.upsertDiscoveredCloudOnly(action.discoveredEntity, allowLocalPromotion = allowPromo)) {
+                when (
+                    mediaDao.upsertDiscoveredCloudOnly(
+                        action.discoveredEntity,
+                        promotionEvidence = action.promotionEvidence
+                    )
+                ) {
                     CloudOnlyUpsertResult.MATCHED_EXISTING -> matchedExisting += 1
                     CloudOnlyUpsertResult.MATCHED_LOCAL_PROMOTED -> matchedPromoted += 1
                     CloudOnlyUpsertResult.DUPLICATE_CLOUD_SKIPPED -> duplicateSkipped += 1
