@@ -73,7 +73,26 @@ public sealed interface TelegramReconciliationResult {
     public data class Ambiguous(public val candidateCount: Int, public val reason: String) :
         TelegramReconciliationResult
 
-    public data class Failed(public val error: AppError) : TelegramReconciliationResult
+    /**
+     * Bounded search exhausted its page budget without reaching the end of Saved Messages history.
+     * Callers MUST persist [nextCursor] and resume from it rather than marking `NotFound` or retrying.
+     */
+    public data class SearchIncomplete(public val nextCursor: Long) : TelegramReconciliationResult
+
+    public data class Failed(
+        public val error: AppError,
+        public val retryable: Boolean = isRetryableTelegramError(error)
+    ) : TelegramReconciliationResult
+}
+
+public fun isRetryableTelegramError(error: AppError): Boolean = when (error) {
+    is AppError.Network -> error.isRetryable
+
+    is AppError.Io -> true
+
+    is AppError.Unauthorized,
+    is AppError.Validation,
+    is AppError.Unexpected -> false
 }
 
 /**
@@ -151,6 +170,21 @@ public interface TelegramBackupGateway {
         expectedFileName: String? = null,
         expectedByteCount: Long? = null
     ): TelegramReconciliationResult
+
+    public suspend fun findBackupByCorrelationToken(
+        correlationToken: String,
+        expectedSha256: String,
+        expectedFileName: String? = null,
+        expectedByteCount: Long? = null,
+        fromMessageId: Long = 0L
+    ): TelegramReconciliationResult = findBackupByCorrelationToken(
+        correlationToken = correlationToken,
+        expectedSha256 = expectedSha256,
+        expectedFileName = expectedFileName,
+        expectedByteCount = expectedByteCount
+    )
+
+    public suspend fun resolveRecoveryAccountContext(): Outcome<Pair<Long, Long>, AppError> = Outcome.Success(0L to 0L)
 
     public suspend fun discoverBackedUpDocuments(
         fromMessageId: Long = 0L,

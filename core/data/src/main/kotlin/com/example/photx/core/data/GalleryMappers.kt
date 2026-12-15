@@ -3,8 +3,11 @@ package com.example.photx.core.data
 import com.example.photx.core.database.LocalMediaDiscovery
 import com.example.photx.core.database.LocalTrackedSnapshot
 import com.example.photx.core.database.MediaItemEntity
+import com.example.photx.core.domain.backup.TelegramConfirmedBackup
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.media.ScannedMediaItem
+import com.example.photx.core.model.MediaType
+import com.example.photx.core.model.SyncState
 import java.util.UUID
 
 internal fun MediaItemEntity.toDomain(): GalleryMediaItem = GalleryMediaItem(
@@ -51,3 +54,35 @@ internal fun LocalTrackedSnapshot.matchesScannedMetadata(scanned: ScannedMediaIt
         durationMs == scanned.durationMs &&
         takenAt == scanned.takenAt &&
         folderId == scanned.resolvedFolderId()
+
+internal fun TelegramConfirmedBackup.toCloudOnlyEntity(
+    fallbackNowMs: Long = System.currentTimeMillis()
+): MediaItemEntity {
+    val stableCloudId = UUID.nameUUIDFromBytes("tg:$chatId:$messageId".toByteArray()).toString()
+    val inferredType = if (mimeType.startsWith("video/", ignoreCase = true)) {
+        MediaType.VIDEO
+    } else {
+        MediaType.IMAGE
+    }
+    return MediaItemEntity(
+        id = stableCloudId,
+        sha256 = metadata.sha256,
+        localUri = null,
+        localThumbPath = null,
+        mediaType = inferredType,
+        telegramChatId = chatId,
+        telegramMessageId = messageId,
+        telegramFileId = telegramFileId,
+        telegramThumbFileId = telegramThumbFileId,
+        fileName = fileName,
+        mimeType = mimeType,
+        sizeBytes = byteCount,
+        width = 0,
+        height = 0,
+        durationMs = 0L,
+        takenAt = if (dateSeconds > 0L) dateSeconds * 1_000L else fallbackNowMs,
+        syncState = SyncState.CLOUD_ONLY,
+        uploadCorrelationToken = metadata.correlationToken,
+        uploadAttemptUncertain = false
+    )
+}

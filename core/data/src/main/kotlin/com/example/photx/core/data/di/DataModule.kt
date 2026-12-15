@@ -9,9 +9,14 @@ import com.example.photx.core.data.RoomGalleryPagingRepository
 import com.example.photx.core.data.backup.SharedPreferencesBackupPreferencesRepository
 import com.example.photx.core.data.backup.WorkManagerActiveUploadRegistry
 import com.example.photx.core.data.backup.WorkManagerBackupScheduler
+import com.example.photx.core.data.recovery.CloudRecoveryContinuationScheduler
+import com.example.photx.core.data.recovery.CloudRecoveryEngine
+import com.example.photx.core.data.recovery.WorkManagerCloudRecoveryScheduler
 import com.example.photx.core.database.BackupLeaseDao
 import com.example.photx.core.database.FolderBackupDao
 import com.example.photx.core.database.MediaDao
+import com.example.photx.core.database.PendingRestoreDao
+import com.example.photx.core.database.RecoverySessionDao
 import com.example.photx.core.database.SyncStateDao
 import com.example.photx.core.database.di.PhotxMediaDaos
 import com.example.photx.core.domain.backup.BackupPreferencesRepository
@@ -19,6 +24,7 @@ import com.example.photx.core.domain.backup.BackupScheduler
 import com.example.photx.core.domain.backup.TelegramBackupGateway
 import com.example.photx.core.domain.gallery.ActiveUploadRegistry
 import com.example.photx.core.domain.gallery.GalleryRepository
+import com.example.photx.core.domain.recovery.RecoveryRepository
 import com.example.photx.core.media.MediaStoreRestorer
 import com.example.photx.core.media.UploadFileStager
 import com.example.photx.core.media.di.PhotxMediaServices
@@ -90,6 +96,7 @@ public object DataModule {
         folderBackupDao: FolderBackupDao,
         backupScheduler: BackupScheduler,
         uploadFileStager: UploadFileStager,
+        pendingRestoreDao: PendingRestoreDao,
         dispatcherProvider: DispatcherProvider
     ): GalleryRepository = DefaultGalleryRepository(
         daos = daos,
@@ -102,11 +109,36 @@ public object DataModule {
         mediaStoreRestorer = mediaStoreRestorer,
         folderBackupDao = folderBackupDao,
         backupScheduler = backupScheduler,
-        uploadFileStager = uploadFileStager
+        uploadFileStager = uploadFileStager,
+        pendingRestoreDao = pendingRestoreDao
     )
 
     @Provides
     @Singleton
     public fun provideGalleryPagingRepository(mediaDao: MediaDao): GalleryPagingRepository =
         RoomGalleryPagingRepository(mediaDao)
+
+    @Provides
+    @Singleton
+    internal fun provideCloudRecoveryContinuationScheduler(
+        workManager: WorkManager
+    ): CloudRecoveryContinuationScheduler = WorkManagerCloudRecoveryScheduler(workManager)
+
+    @Provides
+    @Singleton
+    public fun provideRecoveryRepository(
+        mediaDao: MediaDao,
+        recoverySessionDao: RecoverySessionDao,
+        telegramBackupGateway: TelegramBackupGateway,
+        uploadFileStager: UploadFileStager,
+        dispatcherProvider: DispatcherProvider,
+        workManager: WorkManager
+    ): RecoveryRepository = CloudRecoveryEngine(
+        mediaDao = mediaDao,
+        recoverySessionDao = recoverySessionDao,
+        telegramBackupGateway = telegramBackupGateway,
+        uploadFileStager = uploadFileStager,
+        dispatcherProvider = dispatcherProvider,
+        continuationScheduler = WorkManagerCloudRecoveryScheduler(workManager)
+    )
 }

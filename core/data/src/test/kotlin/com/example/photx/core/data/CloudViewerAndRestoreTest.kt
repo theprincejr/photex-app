@@ -118,6 +118,8 @@ class CloudViewerAndRestoreTest {
 
     private class FakeRestorer(var failInsert: Boolean = false) : MediaStoreRestorer {
         var insertCalls = 0
+        var deletedUris = mutableListOf<String>()
+        var markerMatchUri: String? = null
 
         override suspend fun restoreImageToMediaStore(
             sourceFile: File,
@@ -131,6 +133,17 @@ class CloudViewerAndRestoreTest {
             } else {
                 Outcome.Success("content://media/external/images/media/999")
             }
+        }
+
+        override suspend fun findRestoredMediaByMarker(
+            recoveryMarkerName: String,
+            expectedSha256: String,
+            expectedByteCount: Long
+        ): Outcome<String?, AppError> = Outcome.Success(markerMatchUri)
+
+        override suspend fun deleteRestoredMedia(contentUri: String): Outcome<Unit, AppError> {
+            deletedUris.add(contentUri)
+            return Outcome.Success(Unit)
         }
 
         override suspend fun computeFileSha256(file: File): Outcome<String, AppError> {
@@ -334,4 +347,44 @@ class CloudViewerAndRestoreTest {
         assertEquals(42L, preserved.telegramChatId)
         assertEquals(1001L, preserved.telegramMessageId)
     }
+
+    @Test
+    fun `given pending restore without pendingUri_when retrying_then adopts marker without duplicate insert`() =
+        runTest {
+            val bytes = "verified-original-bytes".toByteArray()
+            val sha = sha256Hex(bytes)
+            database.mediaDao().upsertDiscoveredCloudOnly(cloudEntity("id-6", sha, bytes.size.toLong()))
+            database.pendingRestoreDao().upsert(
+                com.example.photx.core.database.PendingRestoreEntity(
+                    restoreOperationId = "op-crash-1",
+                    mediaId = "id-6",
+                    expectedSha256 = sha,
+                    expectedByteCount = bytes.size.toLong(),
+                    recoveryMarkerName = "photx_r_op-crash_orchid_06.jpg",
+                    pendingUri = null,
+                    createdAtEpochMs = 1_000L,
+                    updatedAtEpochMs = 1_000L
+                )
+            )
+
+            val restorer = FakeRestorer().apply {
+                markerMatchUri = "content://media/external/images/media/777"
+            }
+            val repo = DefaultGalleryRepository(
+                daos = PhotxMediaDaos(database.mediaDao(), database.syncStateDao(), database.localReconciliationDao()),
+                mediaServices = buildServices(),
+                activeUploadRegistry = stubRegistry,
+                dispatcherProvider = dispatchers,
+                telegramBackupGateway = FakeGateway(bytes),
+                restoreCacheDir = tempFolder.newFolder("viewer_originals_6"),
+                mediaStoreRestorer = restorer,
+                pendingRestoreDao = database.pendingRestoreDao()
+            )
+
+            val result = repo.restoreCloudItemToDevice("id-6") as Outcome.Success
+            assertEquals("content://media/external/images/media/777", result.value.restoredUri)
+            assertEquals(0, restorer.insertCalls)
+            assertEquals(SyncState.SYNCED, database.mediaDao().getById("id-6")!!.syncState)
+            assertEquals(null, database.pendingRestoreDao().getByMediaId("id-6"))
+        }
 }

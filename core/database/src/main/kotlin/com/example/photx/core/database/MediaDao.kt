@@ -10,6 +10,8 @@ import androidx.room.Transaction
 import androidx.room.Update
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
+import com.example.photx.core.model.SyncStateTransitionResult
+import com.example.photx.core.model.SyncStateTransitionValidator
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -238,11 +240,12 @@ public abstract class MediaDao {
             "telegram_thumb_file_id = COALESCE(:thumbFileId, telegram_thumb_file_id), " +
             "upload_correlation_token = COALESCE(NULLIF(upload_correlation_token, ''), :correlationToken), " +
             "upload_attempt_uncertain = 0 " +
-            "WHERE id = :id AND local_uri IS NOT NULL AND sync_state IN ('LOCAL_ONLY', 'QUEUED', 'FAILED')"
+            "WHERE id = :id AND local_uri IS NOT NULL AND sync_state = :expectedState"
     )
     @Suppress("LongParameterList")
     protected abstract suspend fun promoteLocalMatchToSynced(
         id: String,
+        expectedState: SyncState,
         sha256: String,
         chatId: Long,
         messageId: Long,
@@ -258,7 +261,22 @@ public abstract class MediaDao {
     public abstract suspend fun findCloudOnlyItems(): List<MediaItemEntity>
 
     @Transaction
-    public open suspend fun upsertDiscoveredCloudOnly(discovered: MediaItemEntity): CloudOnlyUpsertResult {
+    public open suspend fun insertIndependentCloudOnlyIfAbsent(entity: MediaItemEntity): Boolean {
+        val chatId = entity.telegramChatId
+        val messageId = entity.telegramMessageId
+        val alreadyExists = chatId != null && messageId != null && findByTelegramRef(chatId, messageId) != null
+        return if (alreadyExists) {
+            false
+        } else {
+            insertLocalIgnore(entity) != -1L
+        }
+    }
+
+    @Transaction
+    public open suspend fun upsertDiscoveredCloudOnly(
+        discovered: MediaItemEntity,
+        allowLocalPromotion: Boolean = true
+    ): CloudOnlyUpsertResult {
         val existing = resolveCanonicalExistingForDiscovery(discovered)
         return when {
             existing == null -> {
@@ -266,9 +284,18 @@ public abstract class MediaDao {
                 CloudOnlyUpsertResult.INSERTED_CLOUD_ONLY
             }
 
-            canPromoteLocalMatch(existing, discovered) -> {
-                promoteLocalMatchToSynced(
+            allowLocalPromotion && canPromoteLocalMatch(existing, discovered) -> {
+                val validation = SyncStateTransitionValidator.validateReconciliation(
+                    from = existing.syncState,
+                    to = SyncState.SYNCED,
+                    hasVerifiedRemoteEvidence = true
+                )
+                if (validation !is SyncStateTransitionResult.Allowed) {
+                    return CloudOnlyUpsertResult.MATCHED_EXISTING
+                }
+                val rows = promoteLocalMatchToSynced(
                     id = existing.id,
+                    expectedState = existing.syncState,
                     sha256 = discovered.sha256.orEmpty(),
                     chatId = discovered.telegramChatId!!,
                     messageId = discovered.telegramMessageId!!,
@@ -276,7 +303,7 @@ public abstract class MediaDao {
                     thumbFileId = discovered.telegramThumbFileId,
                     correlationToken = discovered.uploadCorrelationToken
                 )
-                CloudOnlyUpsertResult.MATCHED_LOCAL_PROMOTED
+                if (rows == 1) CloudOnlyUpsertResult.MATCHED_LOCAL_PROMOTED else CloudOnlyUpsertResult.MATCHED_EXISTING
             }
 
             isDuplicateRemoteRef(existing, discovered) -> CloudOnlyUpsertResult.DUPLICATE_CLOUD_SKIPPED
@@ -289,6 +316,20 @@ public abstract class MediaDao {
                 CloudOnlyUpsertResult.MATCHED_EXISTING
             }
         }
+    }
+
+    public suspend fun findCanonicalMatchForRecovery(
+        correlationToken: String?,
+        chatId: Long,
+        messageId: Long,
+        sha256: String
+    ): MediaItemEntity? {
+        val byToken = correlationToken?.takeIf { it.isNotBlank() }?.let { findByCorrelationToken(it) }
+        val byRef = findByTelegramRef(chatId, messageId)
+        val bySha = sha256.takeIf { it.isNotBlank() }?.let { findBySha256(it).firstOrNull() }
+        val matched = byToken ?: byRef ?: bySha ?: return null
+        val canonicalId = matched.dedupCanonicalId
+        return if (canonicalId != null) getById(canonicalId) ?: matched else matched
     }
 
     private suspend fun resolveCanonicalExistingForDiscovery(discovered: MediaItemEntity): MediaItemEntity? {
@@ -338,9 +379,46 @@ public abstract class MediaDao {
 
     @Query(
         "UPDATE media_items SET local_uri = :localUri, sync_state = 'SYNCED', upload_attempt_uncertain = 0 " +
-            "WHERE id = :id"
+            "WHERE id = :id AND sync_state = :expectedState"
     )
-    public abstract suspend fun markRestoredToDevice(id: String, localUri: String): Int
+    protected abstract suspend fun applyRestoredToDeviceCas(id: String, localUri: String, expectedState: SyncState): Int
+
+    /**
+     * Atomically validates `CLOUD_ONLY -> SYNCED` via [SyncStateTransitionValidator] and applies
+     * the CAS update, returning a typed [MediaStateMutationResult].
+     */
+    @Transaction
+    public open suspend fun markRestoredToDevice(id: String, localUri: String): MediaStateMutationResult {
+        val current = getById(id)
+            ?: return MediaStateMutationResult.StaleOrConcurrentModification(
+                itemId = id,
+                expectedState = SyncState.CLOUD_ONLY,
+                actualState = null
+            )
+        return when (val validation = SyncStateTransitionValidator.validate(current.syncState, SyncState.SYNCED)) {
+            is SyncStateTransitionResult.Rejected -> MediaStateMutationResult.RejectedTransition(validation)
+
+            is SyncStateTransitionResult.Allowed -> {
+                val rows = applyRestoredToDeviceCas(
+                    id = id,
+                    localUri = localUri,
+                    expectedState = current.syncState
+                )
+                if (rows == 1) {
+                    MediaStateMutationResult.Applied(
+                        from = current.syncState,
+                        to = SyncState.SYNCED
+                    )
+                } else {
+                    MediaStateMutationResult.StaleOrConcurrentModification(
+                        itemId = id,
+                        expectedState = current.syncState,
+                        actualState = getById(id)?.syncState
+                    )
+                }
+            }
+        }
+    }
 
     @Query(
         "SELECT " +

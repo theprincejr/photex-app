@@ -51,7 +51,12 @@ class FolderBackupDaoAndMigrationTest {
         seedV2Database(dbFile.absolutePath)
 
         val migrated = Room.databaseBuilder(context, PhotxDatabase::class.java, dbFile.absolutePath)
-            .addMigrations(PhotxDatabaseMigrations.MIGRATION_1_2, PhotxDatabaseMigrations.MIGRATION_2_3)
+            .addMigrations(
+                PhotxDatabaseMigrations.MIGRATION_1_2,
+                PhotxDatabaseMigrations.MIGRATION_2_3,
+                PhotxDatabaseMigrations.MIGRATION_3_4,
+                PhotxDatabaseMigrations.MIGRATION_4_5
+            )
             .allowMainThreadQueries()
             .build()
         try {

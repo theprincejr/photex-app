@@ -30,6 +30,17 @@ public interface MediaStoreRestorer {
 
     public suspend fun computeFileSha256(file: File): Outcome<String, AppError>
 
+    public suspend fun computeUriSha256(contentUri: String): Outcome<String, AppError> =
+        Outcome.Failure(AppError.Unexpected("URI SHA-256 computation not supported."))
+
+    public suspend fun findRestoredMediaByMarker(
+        recoveryMarkerName: String,
+        expectedSha256: String,
+        expectedByteCount: Long
+    ): Outcome<String?, AppError> = Outcome.Success(null)
+
+    public suspend fun deleteRestoredMedia(contentUri: String): Outcome<Unit, AppError> = Outcome.Success(Unit)
+
     public companion object {
         public const val DEFAULT_RESTORE_RELATIVE_PATH: String = "DCIM/Camera"
         public const val STREAM_BUFFER_BYTES: Int = 65_536
@@ -138,6 +149,95 @@ internal class AndroidMediaStoreRestorer(
             Outcome.Failure(AppError.Io("Failed to compute SHA-256 for cached file.", cause = error))
         }
     }
+
+    override suspend fun computeUriSha256(contentUri: String): Outcome<String, AppError> =
+        withContext(dispatcherProvider.io) {
+            val uri = runCatching { Uri.parse(contentUri) }.getOrNull()
+                ?: return@withContext Outcome.Failure(AppError.Validation("Invalid content URI."))
+            try {
+                val input = context.contentResolver.openInputStream(uri)
+                    ?: return@withContext Outcome.Failure(AppError.Io("Unable to open stream for $contentUri."))
+                val digest = MessageDigest.getInstance("SHA-256")
+                val buffer = ByteArray(MediaStoreRestorer.STREAM_BUFFER_BYTES)
+                input.use { stream ->
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val read = stream.read(buffer)
+                        if (read <= 0) break
+                        digest.update(buffer, 0, read)
+                    }
+                }
+                Outcome.Success(digest.digest().joinToString("") { "%02x".format(it) })
+            } catch (error: IOException) {
+                Outcome.Failure(AppError.Io("Failed to compute SHA-256 for $contentUri.", cause = error))
+            } catch (securityError: SecurityException) {
+                Outcome.Failure(AppError.Io("Permission denied reading $contentUri.", cause = securityError))
+            }
+        }
+
+    override suspend fun findRestoredMediaByMarker(
+        recoveryMarkerName: String,
+        expectedSha256: String,
+        expectedByteCount: Long
+    ): Outcome<String?, AppError> = withContext(dispatcherProvider.io) {
+        if (recoveryMarkerName.isBlank()) return@withContext Outcome.Success(null)
+        val resolver = context.contentResolver
+        val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.SIZE)
+        val selection = "${MediaStore.Images.Media.DISPLAY_NAME} = ?"
+        val matches = mutableListOf<String>()
+        try {
+            resolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                arrayOf(recoveryMarkerName),
+                null
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                while (cursor.moveToNext()) {
+                    val rowId = cursor.getLong(idCol)
+                    val rowSize = cursor.getLong(sizeCol)
+                    if (expectedByteCount > 0L && rowSize != expectedByteCount) continue
+                    val candidateUri = Uri.withAppendedPath(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        rowId.toString()
+                    ).toString()
+                    val sha = (computeUriSha256(candidateUri) as? Outcome.Success)?.value
+                    if (sha != null && sha.equals(expectedSha256, ignoreCase = true)) {
+                        matches.add(candidateUri)
+                    }
+                }
+            }
+        } catch (securityError: SecurityException) {
+            return@withContext Outcome.Failure(
+                AppError.Io("Permission denied querying MediaStore recovery marker.", cause = securityError)
+            )
+        }
+        when (matches.size) {
+            0 -> Outcome.Success(null)
+
+            1 -> Outcome.Success(matches.single())
+
+            else -> Outcome.Failure(
+                AppError.Validation(
+                    "Ambiguous MediaStore recovery marker matches (${matches.size}) for $recoveryMarkerName."
+                )
+            )
+        }
+    }
+
+    override suspend fun deleteRestoredMedia(contentUri: String): Outcome<Unit, AppError> =
+        withContext(dispatcherProvider.io) {
+            val uri = runCatching { Uri.parse(contentUri) }.getOrNull()
+                ?: return@withContext Outcome.Failure(AppError.Validation("Invalid MediaStore URI for cleanup."))
+            try {
+                context.contentResolver.delete(uri, null, null)
+                Outcome.Success(Unit)
+            } catch (securityError: SecurityException) {
+                Outcome.Failure(AppError.Io("Failed to clean up MediaStore URI $contentUri.", cause = securityError))
+            }
+        }
 
     private fun resolveCollisionSafeDisplayName(baseName: String, relativePath: String): String {
         val dotIndex = baseName.lastIndexOf('.')

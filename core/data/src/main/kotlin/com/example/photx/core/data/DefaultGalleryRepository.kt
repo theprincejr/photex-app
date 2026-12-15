@@ -12,6 +12,8 @@ import com.example.photx.core.database.LocalTrackedSnapshot
 import com.example.photx.core.database.MediaDao
 import com.example.photx.core.database.MediaItemEntity
 import com.example.photx.core.database.MediaStateMutationResult
+import com.example.photx.core.database.PendingRestoreDao
+import com.example.photx.core.database.PendingRestoreEntity
 import com.example.photx.core.database.SyncStateDao
 import com.example.photx.core.database.di.PhotxMediaDaos
 import com.example.photx.core.domain.backup.BackupScheduler
@@ -44,6 +46,7 @@ import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
@@ -67,12 +70,14 @@ internal class DefaultGalleryRepository(
     private val mediaStoreRestorer: MediaStoreRestorer? = null,
     private val folderBackupDao: FolderBackupDao? = null,
     private val backupScheduler: BackupScheduler? = null,
-    private val uploadFileStager: UploadFileStager? = null
+    private val uploadFileStager: UploadFileStager? = null,
+    private val pendingRestoreDao: PendingRestoreDao? = null
 ) : GalleryRepository {
     private val mediaDao: MediaDao = daos.mediaDao
     private val syncStateDao: SyncStateDao = daos.syncStateDao
     private val reconciliationDao: LocalReconciliationDao = daos.localReconciliationDao
     private val reconcileMutex = Mutex()
+    private val restoreLocks = ConcurrentHashMap<String, Mutex>()
 
     override fun observeTotalCount(): Flow<Int> = mediaDao.observeTotalCount()
 
@@ -512,7 +517,7 @@ internal class DefaultGalleryRepository(
                 ignored += page.ignoredNonPhotxCount
                 page.backups.forEach { backup ->
                     discovered += 1
-                    when (mediaDao.upsertDiscoveredCloudOnly(backup.toCloudOnlyEntity())) {
+                    when (mediaDao.upsertDiscoveredCloudOnly(backup.toCloudOnlyEntity(clockMillis()))) {
                         CloudOnlyUpsertResult.MATCHED_EXISTING -> matched += 1
                         CloudOnlyUpsertResult.MATCHED_LOCAL_PROMOTED -> matchedLocalPromoted += 1
                         CloudOnlyUpsertResult.DUPLICATE_CLOUD_SKIPPED -> duplicateSkipped += 1
@@ -737,37 +742,191 @@ internal class DefaultGalleryRepository(
         id: String,
         onProgress: (CloudDownloadProgress) -> Unit
     ): Outcome<RestoreToDeviceResult, AppError> = withContext(dispatcherProvider.io) {
+        val lock = restoreLocks.getOrPut(id) { Mutex() }
+        lock.withLock {
+            restoreCloudItemLocked(id, onProgress)
+        }
+    }
+
+    @Suppress("ReturnCount")
+    private suspend fun restoreCloudItemLocked(
+        id: String,
+        onProgress: (CloudDownloadProgress) -> Unit
+    ): Outcome<RestoreToDeviceResult, AppError> {
         val item = mediaDao.getById(id)
-            ?: return@withContext Outcome.Failure(AppError.Validation("Unknown media item id=$id."))
+            ?: return Outcome.Failure(AppError.Validation("Unknown media item id=$id."))
         if (item.mediaType != MediaType.IMAGE) {
-            return@withContext Outcome.Failure(
+            return Outcome.Failure(
                 AppError.Validation("Device restoration currently supports images only.")
             )
         }
         val restorer = mediaStoreRestorer
-            ?: return@withContext Outcome.Failure(AppError.Unexpected("MediaStore restorer is unavailable."))
-        val resolution = when (val prepared = prepareCloudOriginalForViewer(id, onProgress)) {
-            is Outcome.Failure -> return@withContext prepared
+            ?: return Outcome.Failure(AppError.Unexpected("MediaStore restorer is unavailable."))
+        return tryReuseExistingOrPendingRestore(item, restorer)
+            ?: downloadVerifyAndInsertRestore(item, restorer, onProgress)
+    }
+
+    @Suppress("ReturnCount")
+    private suspend fun tryReuseExistingOrPendingRestore(
+        item: MediaItemEntity,
+        restorer: MediaStoreRestorer
+    ): Outcome<RestoreToDeviceResult, AppError>? {
+        val existingUri = item.localUri
+        if (item.syncState == SyncState.SYNCED &&
+            !existingUri.isNullOrBlank() &&
+            mediaServices.uriExistenceProbe.checkExists(existingUri) == MediaUriStatus.EXISTS
+        ) {
+            pendingRestoreDao?.deleteByMediaId(item.id)
+            return Outcome.Success(
+                RestoreToDeviceResult(
+                    itemId = item.id,
+                    restoredUri = existingUri,
+                    fileName = item.fileName
+                )
+            )
+        }
+        val existingPending = pendingRestoreDao?.getByMediaId(item.id) ?: return null
+        val adoptedUri = resolveExistingPendingRestoreUri(existingPending, restorer)
+            ?: return Outcome.Failure(
+                AppError.Validation("Unresolved pending MediaStore restore for id=${item.id}.")
+            )
+        return if (adoptedUri.isNotEmpty()) {
+            commitRestoredStateWithCompensation(
+                item = item,
+                restoredUri = adoptedUri,
+                restorer = restorer
+            )
+        } else {
+            null
+        }
+    }
+
+    @Suppress("ReturnCount")
+    private suspend fun downloadVerifyAndInsertRestore(
+        item: MediaItemEntity,
+        restorer: MediaStoreRestorer,
+        onProgress: (CloudDownloadProgress) -> Unit
+    ): Outcome<RestoreToDeviceResult, AppError> {
+        val resolution = when (val prepared = prepareCloudOriginalForViewer(item.id, onProgress)) {
+            is Outcome.Failure -> return prepared
             is Outcome.Success -> prepared.value
         }
+        val cachedFile = File(resolution.cachedFilePath)
+        val expectedSha = item.sha256.orEmpty()
+        if (expectedSha.isNotBlank()) {
+            val actualSha = (restorer.computeFileSha256(cachedFile) as? Outcome.Success)?.value
+            if (actualSha == null || !actualSha.equals(expectedSha, ignoreCase = true)) {
+                return Outcome.Failure(
+                    AppError.Validation("Restore source SHA-256 verification failed for id=${item.id}.")
+                )
+            }
+        }
+        val opId = UUID.randomUUID().toString()
+        val now = clockMillis()
+        val markerName = buildRecoveryMarkerName(opId, item.fileName)
+        pendingRestoreDao?.upsert(
+            PendingRestoreEntity(
+                restoreOperationId = opId,
+                mediaId = item.id,
+                expectedSha256 = expectedSha,
+                expectedByteCount = item.sizeBytes,
+                recoveryMarkerName = markerName,
+                pendingUri = null,
+                createdAtEpochMs = now,
+                updatedAtEpochMs = now
+            )
+        )
         val restoredUri = when (
             val insertResult = restorer.restoreImageToMediaStore(
-                sourceFile = File(resolution.cachedFilePath),
-                displayName = item.fileName,
+                sourceFile = cachedFile,
+                displayName = markerName,
                 mimeType = item.mimeType
             )
         ) {
-            is Outcome.Failure -> return@withContext insertResult
+            is Outcome.Failure -> {
+                pendingRestoreDao?.deleteByMediaId(item.id)
+                return insertResult
+            }
+
             is Outcome.Success -> insertResult.value
         }
-        mediaDao.markRestoredToDevice(id = id, localUri = restoredUri)
-        Outcome.Success(
-            RestoreToDeviceResult(
-                itemId = id,
-                restoredUri = restoredUri,
-                fileName = item.fileName
-            )
+        pendingRestoreDao?.updatePendingUri(
+            restoreOperationId = opId,
+            pendingUri = restoredUri,
+            updatedAtEpochMs = clockMillis()
         )
+        return commitRestoredStateWithCompensation(
+            item = item,
+            restoredUri = restoredUri,
+            restorer = restorer
+        )
+    }
+
+    private suspend fun resolveExistingPendingRestoreUri(
+        pending: PendingRestoreEntity,
+        restorer: MediaStoreRestorer
+    ): String? {
+        val pendingUri = pending.pendingUri
+        if (!pendingUri.isNullOrBlank() &&
+            mediaServices.uriExistenceProbe.checkExists(pendingUri) == MediaUriStatus.EXISTS
+        ) {
+            return pendingUri
+        }
+        return when (
+            val markerLookup = restorer.findRestoredMediaByMarker(
+                recoveryMarkerName = pending.recoveryMarkerName,
+                expectedSha256 = pending.expectedSha256,
+                expectedByteCount = pending.expectedByteCount
+            )
+        ) {
+            is Outcome.Failure -> null
+            is Outcome.Success -> markerLookup.value ?: ""
+        }
+    }
+
+    private suspend fun commitRestoredStateWithCompensation(
+        item: MediaItemEntity,
+        restoredUri: String,
+        restorer: MediaStoreRestorer
+    ): Outcome<RestoreToDeviceResult, AppError> {
+        val outcome: Outcome<RestoreToDeviceResult, AppError> = try {
+            when (val mutation = mediaDao.markRestoredToDevice(id = item.id, localUri = restoredUri)) {
+                is MediaStateMutationResult.Applied -> {
+                    pendingRestoreDao?.deleteByMediaId(item.id)
+                    Outcome.Success(
+                        RestoreToDeviceResult(
+                            itemId = item.id,
+                            restoredUri = restoredUri,
+                            fileName = item.fileName
+                        )
+                    )
+                }
+
+                else -> {
+                    compensateFailedRestore(item.id, restoredUri, restorer)
+                    Outcome.Failure(
+                        AppError.Validation("Restore state transition rejected for ${item.id}: $mutation")
+                    )
+                }
+            }
+        } catch (error: android.database.sqlite.SQLiteException) {
+            compensateFailedRestore(item.id, restoredUri, restorer)
+            Outcome.Failure(AppError.Io("Failed to persist restored state for ${item.id}.", cause = error))
+        } catch (error: IllegalStateException) {
+            compensateFailedRestore(item.id, restoredUri, restorer)
+            Outcome.Failure(AppError.Io("Failed to persist restored state for ${item.id}.", cause = error))
+        }
+        return outcome
+    }
+
+    private suspend fun compensateFailedRestore(mediaId: String, restoredUri: String, restorer: MediaStoreRestorer) {
+        val cleaned = restorer.deleteRestoredMedia(restoredUri)
+        if (cleaned is Outcome.Success) pendingRestoreDao?.deleteByMediaId(mediaId)
+    }
+
+    private fun buildRecoveryMarkerName(opId: String, originalName: String): String {
+        val safeName = originalName.ifBlank { "restored.jpg" }.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return "photx_r_${opId.take(RESTORE_MARKER_PREFIX_LEN)}_$safeName"
     }
 
     private suspend fun isValidCachedOriginal(
@@ -818,6 +977,11 @@ internal class DefaultGalleryRepository(
 
                 is TelegramReconciliationResult.Ambiguous ->
                     Outcome.Failure(AppError.Validation(recon.reason))
+
+                is TelegramReconciliationResult.SearchIncomplete ->
+                    Outcome.Failure(
+                        AppError.Network("Remote backup verification search incomplete.", isRetryable = true)
+                    )
 
                 is TelegramReconciliationResult.Failed -> Outcome.Failure(recon.error)
             }
@@ -871,36 +1035,6 @@ internal class DefaultGalleryRepository(
         val sha256: String,
         val correlationToken: String
     )
-
-    private fun TelegramConfirmedBackup.toCloudOnlyEntity(): MediaItemEntity {
-        val stableCloudId = UUID.nameUUIDFromBytes("tg:$chatId:$messageId".toByteArray()).toString()
-        val inferredType = if (mimeType.startsWith("video/", ignoreCase = true)) {
-            MediaType.VIDEO
-        } else {
-            MediaType.IMAGE
-        }
-        return MediaItemEntity(
-            id = stableCloudId,
-            sha256 = metadata.sha256,
-            localUri = null,
-            localThumbPath = null,
-            mediaType = inferredType,
-            telegramChatId = chatId,
-            telegramMessageId = messageId,
-            telegramFileId = telegramFileId,
-            telegramThumbFileId = telegramThumbFileId,
-            fileName = fileName,
-            mimeType = mimeType,
-            sizeBytes = byteCount,
-            width = 0,
-            height = 0,
-            durationMs = 0L,
-            takenAt = if (dateSeconds > 0L) dateSeconds * 1_000L else clockMillis(),
-            syncState = SyncState.CLOUD_ONLY,
-            uploadCorrelationToken = metadata.correlationToken,
-            uploadAttemptUncertain = false
-        )
-    }
 
     private data class ThumbnailWorkItem(val itemId: String, val sourceUri: String, val mediaType: MediaType)
 
@@ -997,6 +1131,7 @@ internal class DefaultGalleryRepository(
         const val MAX_ACTIVE_UPLOAD_SNAPSHOT_AGE_MS: Long = 10_000L
         const val CLOUD_DISCOVERY_PAGE_SIZE = 50
         const val CLOUD_DISCOVERY_MAX_PAGES = 10
+        const val RESTORE_MARKER_PREFIX_LEN = 8
         const val VERIFIED_FIELD_COUNT = 4
     }
 }

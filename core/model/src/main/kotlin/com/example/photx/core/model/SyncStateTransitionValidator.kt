@@ -58,6 +58,31 @@ public object SyncStateTransitionValidator {
     }
 
     /**
+     * Narrowly defined, evidence-backed reconciliation validator for promoting an existing
+     * local record (`LOCAL_ONLY`, `QUEUED`, `FAILED`) to `SYNCED` only after remote backup
+     * existence and matching local SHA-256 content identity have been verified.
+     */
+    public fun validateReconciliation(
+        from: SyncState,
+        to: SyncState,
+        hasVerifiedRemoteEvidence: Boolean
+    ): SyncStateTransitionResult {
+        if (hasVerifiedRemoteEvidence &&
+            to == SyncState.SYNCED &&
+            from in RECONCILIATION_PROMOTABLE_STATES
+        ) {
+            return SyncStateTransitionResult.Allowed(from = from, to = to)
+        }
+        return validate(from = from, to = to)
+    }
+
+    private val RECONCILIATION_PROMOTABLE_STATES = setOf(
+        SyncState.LOCAL_ONLY,
+        SyncState.QUEUED,
+        SyncState.FAILED
+    )
+
+    /**
      * Strict assertion helper for invariant boundaries where an illegal transition indicates a
      * programming error rather than a recoverable runtime condition.
      *

@@ -27,7 +27,9 @@ internal class SequentialBackupWorker @AssistedInject constructor(
             is BackupDrainOutcome.Drained,
             is BackupDrainOutcome.SkippedBusy -> Result.success()
 
-            is BackupDrainOutcome.ReconciliationPending,
+            is BackupDrainOutcome.ReconciliationPending ->
+                if (outcome.terminalFailure) Result.failure() else Result.retry()
+
             is BackupDrainOutcome.RetryLater -> Result.retry()
         }
     }

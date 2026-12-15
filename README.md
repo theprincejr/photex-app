@@ -2,7 +2,7 @@
 
 PhotX is an offline-first Android photo and video gallery with optional original-quality cloud backup, cross-device index recovery, and verified local restore powered by the user's own Telegram account via TDLib — with **no PhotX-operated backend server**.
 
-> **Project Status:** Repository Bootstrap (`v0.1.0-bootstrap` foundation). Application features begin in Phase 1 (see [docs/PROGRESS.md](docs/PROGRESS.md) and [SPEC.md](SPEC.md)).
+> **Project Status:** Pre-release `v0.1.0-beta.5` on `main` (13 Gradle modules); active work on `v0.2.0` Reliability, Recovery & Scale (see [docs/PROGRESS.md](docs/PROGRESS.md), [docs/roadmap/V0.2.0.md](docs/roadmap/V0.2.0.md), and [SPEC.md](SPEC.md)).
 
 ---
 

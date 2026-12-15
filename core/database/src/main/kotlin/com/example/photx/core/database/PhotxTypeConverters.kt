@@ -3,6 +3,7 @@ package com.example.photx.core.database
 import androidx.room.TypeConverter
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.QueueOrigin
+import com.example.photx.core.model.RecoveryStatus
 import com.example.photx.core.model.SyncState
 
 /**
@@ -26,4 +27,10 @@ internal class PhotxTypeConverters {
 
     @TypeConverter
     fun toQueueOrigin(value: String): QueueOrigin = QueueOrigin.valueOf(value)
+
+    @TypeConverter
+    fun fromRecoveryStatus(value: RecoveryStatus): String = value.name
+
+    @TypeConverter
+    fun toRecoveryStatus(value: String): RecoveryStatus = RecoveryStatus.valueOf(value)
 }

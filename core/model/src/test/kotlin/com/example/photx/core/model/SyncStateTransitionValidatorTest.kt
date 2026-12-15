@@ -93,4 +93,32 @@ class SyncStateTransitionValidatorTest {
 
         assertEquals(expected.reason, exception.message)
     }
+
+    @Test
+    fun `given reconciliation validation_when evidence is present_then only allows promotable states to SYNCED`() {
+        listOf(SyncState.LOCAL_ONLY, SyncState.QUEUED, SyncState.FAILED).forEach { state ->
+            assertEquals(
+                SyncStateTransitionResult.Allowed(from = state, to = SyncState.SYNCED),
+                SyncStateTransitionValidator.validateReconciliation(
+                    from = state,
+                    to = SyncState.SYNCED,
+                    hasVerifiedRemoteEvidence = true
+                )
+            )
+            assertTrue(
+                SyncStateTransitionValidator.validateReconciliation(
+                    from = state,
+                    to = SyncState.SYNCED,
+                    hasVerifiedRemoteEvidence = false
+                ) is SyncStateTransitionResult.Rejected
+            )
+        }
+        assertTrue(
+            SyncStateTransitionValidator.validateReconciliation(
+                from = SyncState.SYNCED,
+                to = SyncState.LOCAL_ONLY,
+                hasVerifiedRemoteEvidence = true
+            ) is SyncStateTransitionResult.Rejected
+        )
+    }
 }

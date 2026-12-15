@@ -205,6 +205,83 @@ class SequentialBackupEngineTest {
         assertEquals(1, remaining)
     }
 
+    @Test
+    fun `given SearchIncomplete_when worker restarts_then resumes from persisted cursor without re-uploading`() =
+        runTest {
+            val reconStager = FakeUploadFileStager(tempFolder.newFolder("stage_recon_resume"))
+            val reconGateway = FakeTelegramBackupGateway().apply {
+                uncertainIds.add("item-recon")
+                searchIncompleteCursor = 500L
+            }
+            val engine1 = SequentialBackupEngine(
+                syncStateDao = db.syncStateDao(),
+                backupLeaseDao = db.backupLeaseDao(),
+                uploadFileStager = reconStager,
+                telegramBackupGateway = reconGateway,
+                nowMsProvider = { 10_000L },
+                uploadReconciliationDao = db.uploadReconciliationDao()
+            )
+            seedQueued("item-recon", "content://media/external/images/media/901", 1000L)
+
+            engine1.runSequentialDrain("worker-1")
+            assertEquals(1, reconGateway.sendCount)
+            assertTrue(db.mediaDao().getById("item-recon")!!.uploadAttemptUncertain)
+
+            val engine2 = SequentialBackupEngine(
+                syncStateDao = db.syncStateDao(),
+                backupLeaseDao = db.backupLeaseDao(),
+                uploadFileStager = reconStager,
+                telegramBackupGateway = reconGateway,
+                nowMsProvider = { 15_000L },
+                uploadReconciliationDao = db.uploadReconciliationDao()
+            )
+            val reconOutcome = engine2.runSequentialDrain("worker-2")
+            assertTrue(reconOutcome is BackupDrainOutcome.ReconciliationPending)
+            assertEquals(500L, db.uploadReconciliationDao().getByMediaId("item-recon")?.nextCursorMessageId)
+
+            reconGateway.reconcileMode = FakeTelegramBackupGateway.ReconcileMode.MATCHED
+            val engine3 = SequentialBackupEngine(
+                syncStateDao = db.syncStateDao(),
+                backupLeaseDao = db.backupLeaseDao(),
+                uploadFileStager = reconStager,
+                telegramBackupGateway = reconGateway,
+                nowMsProvider = { 20_000L },
+                uploadReconciliationDao = db.uploadReconciliationDao()
+            )
+            val finalOutcome = engine3.runSequentialDrain("worker-3")
+            assertEquals(BackupDrainOutcome.Drained, finalOutcome)
+            assertEquals(listOf(0L, 500L), reconGateway.reconCursorsSeen)
+            assertEquals(1, reconGateway.sendCount)
+            assertEquals(SyncState.SYNCED, db.mediaDao().getById("item-recon")?.syncState)
+            assertNull(db.uploadReconciliationDao().getByMediaId("item-recon"))
+        }
+
+    @Test
+    fun `given terminal reconciliation failure_then marks terminalFailure true and preserves uncertainty`() = runTest {
+        val termStager = FakeUploadFileStager(tempFolder.newFolder("stage_recon_term"))
+        val termGateway = FakeTelegramBackupGateway().apply {
+            uncertainIds.add("item-term")
+            terminalError = AppError.Unauthorized("Session revoked")
+        }
+        val engine = SequentialBackupEngine(
+            syncStateDao = db.syncStateDao(),
+            backupLeaseDao = db.backupLeaseDao(),
+            uploadFileStager = termStager,
+            telegramBackupGateway = termGateway,
+            nowMsProvider = { 10_000L },
+            uploadReconciliationDao = db.uploadReconciliationDao()
+        )
+        seedQueued("item-term", "content://media/external/images/media/902", 1000L)
+
+        engine.runSequentialDrain("worker-1")
+        val outcome = engine.runSequentialDrain("worker-2")
+        assertTrue(outcome is BackupDrainOutcome.ReconciliationPending && outcome.terminalFailure)
+        val savedRecon = db.uploadReconciliationDao().getByMediaId("item-term")!!
+        assertFalse(savedRecon.retryable)
+        assertEquals("Session revoked", savedRecon.lastError)
+        assertTrue(db.mediaDao().getById("item-term")!!.uploadAttemptUncertain)
+    }
+
     private suspend fun seedQueued(id: String, uri: String, takenAt: Long) {
         db.mediaDao().upsertLocalMedia(
             LocalMediaDiscovery(id, uri, MediaType.IMAGE, "$id.jpg", "image/jpeg", 1024L, 100, 100, 0L, takenAt)
@@ -295,18 +372,44 @@ class SequentialBackupEngineTest {
             expectedSha256: String,
             expectedFileName: String?,
             expectedByteCount: Long?
-        ): TelegramReconciliationResult = when (reconcileMode) {
-            ReconcileMode.NOT_FOUND -> TelegramReconciliationResult.NotFound
+        ): TelegramReconciliationResult = findBackupByCorrelationToken(
+            correlationToken,
+            expectedSha256,
+            expectedFileName,
+            expectedByteCount,
+            0L
+        )
 
-            ReconcileMode.MATCHED -> TelegramReconciliationResult.Matched(
-                sentByToken[correlationToken] ?: TelegramConfirmedBackup(
-                    chatId = 42L,
-                    messageId = 777L,
-                    metadata = PhotxBackupMetadata(expectedSha256, correlationToken),
-                    fileName = expectedFileName ?: "recovered.jpg",
-                    byteCount = expectedByteCount ?: 128L
+        var searchIncompleteCursor: Long = 0L
+        var terminalError: AppError? = null
+        val reconCursorsSeen = mutableListOf<Long>()
+
+        override suspend fun findBackupByCorrelationToken(
+            correlationToken: String,
+            expectedSha256: String,
+            expectedFileName: String?,
+            expectedByteCount: Long?,
+            fromMessageId: Long
+        ): TelegramReconciliationResult {
+            reconCursorsSeen.add(fromMessageId)
+            return when {
+                terminalError != null -> TelegramReconciliationResult.Failed(terminalError!!, retryable = false)
+
+                searchIncompleteCursor > 0L && fromMessageId < searchIncompleteCursor ->
+                    TelegramReconciliationResult.SearchIncomplete(searchIncompleteCursor)
+
+                reconcileMode == ReconcileMode.NOT_FOUND -> TelegramReconciliationResult.NotFound
+
+                else -> TelegramReconciliationResult.Matched(
+                    sentByToken[correlationToken] ?: TelegramConfirmedBackup(
+                        chatId = 42L,
+                        messageId = 777L,
+                        metadata = PhotxBackupMetadata(expectedSha256, correlationToken),
+                        fileName = expectedFileName ?: "recovered.jpg",
+                        byteCount = expectedByteCount ?: 128L
+                    )
                 )
-            )
+            }
         }
     }
 }

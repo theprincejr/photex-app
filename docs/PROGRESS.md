@@ -1,6 +1,6 @@
 # PhotX Project Progress
 
-## Current Milestone: PhotX 0.1.0 Beta 2 (`v0.1.0-beta.2`) Release
+## Current Milestone: PhotX v0.2.0-dev (Latest Release: `v0.1.0-beta.5`)
 
 | Phase | Target Version | Status | Summary |
 |---|---|---|---|

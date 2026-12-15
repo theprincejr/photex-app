@@ -7,6 +7,8 @@ import com.example.photx.core.database.MediaItemEntity
 import com.example.photx.core.database.MediaStateMutationResult
 import com.example.photx.core.database.SyncStateDao
 import com.example.photx.core.database.TelegramBackupRef
+import com.example.photx.core.database.UploadReconciliationDao
+import com.example.photx.core.database.UploadReconciliationEntity
 import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.backup.PhotxBackupMetadata
 import com.example.photx.core.domain.backup.TelegramBackupGateway
@@ -24,7 +26,8 @@ internal sealed interface BackupDrainOutcome {
 
     data object SkippedBusy : BackupDrainOutcome
 
-    data class ReconciliationPending(val uncertainMediaIds: List<String>) : BackupDrainOutcome
+    data class ReconciliationPending(val uncertainMediaIds: List<String>, val terminalFailure: Boolean = false) :
+        BackupDrainOutcome
 
     data class RetryLater(val reason: String) : BackupDrainOutcome
 }
@@ -41,7 +44,8 @@ internal class SequentialBackupEngine(
     private val nowMsProvider: () -> Long = { System.currentTimeMillis() },
     private val tokenGenerator: () -> String = { UUID.randomUUID().toString() },
     private val folderBackupDao: FolderBackupDao? = null,
-    private val backupPreferencesRepository: BackupPreferencesRepository? = null
+    private val backupPreferencesRepository: BackupPreferencesRepository? = null,
+    private val uploadReconciliationDao: UploadReconciliationDao? = null
 ) {
     @Inject
     constructor(
@@ -50,7 +54,8 @@ internal class SequentialBackupEngine(
         uploadFileStager: UploadFileStager,
         telegramBackupGateway: TelegramBackupGateway,
         folderBackupDao: FolderBackupDao,
-        backupPreferencesRepository: BackupPreferencesRepository
+        backupPreferencesRepository: BackupPreferencesRepository,
+        uploadReconciliationDao: UploadReconciliationDao
     ) : this(
         syncStateDao = syncStateDao,
         backupLeaseDao = backupLeaseDao,
@@ -59,7 +64,8 @@ internal class SequentialBackupEngine(
         nowMsProvider = { System.currentTimeMillis() },
         tokenGenerator = { UUID.randomUUID().toString() },
         folderBackupDao = folderBackupDao,
-        backupPreferencesRepository = backupPreferencesRepository
+        backupPreferencesRepository = backupPreferencesRepository,
+        uploadReconciliationDao = uploadReconciliationDao
     )
 
     suspend fun runSequentialDrain(workerId: String, tailReschedule: suspend () -> Unit = {}): BackupDrainOutcome {
@@ -119,46 +125,122 @@ internal class SequentialBackupEngine(
         if (uncertainItems.isEmpty()) return null
 
         val pendingIds = mutableListOf<String>()
+        var hasTerminalFailure = false
         for (item in uncertainItems) {
-            val token = item.uploadCorrelationToken
-            val sha256 = item.sha256
-            if (token.isNullOrBlank() || sha256.isNullOrBlank()) {
-                pendingIds.add(item.id)
-                continue
-            }
-            when (
-                val recon = telegramBackupGateway.findBackupByCorrelationToken(
-                    correlationToken = token,
-                    expectedSha256 = sha256,
-                    expectedFileName = item.fileName,
-                    expectedByteCount = item.sizeBytes.takeIf { it > 0L }
-                )
-            ) {
-                is TelegramReconciliationResult.Matched -> {
-                    val b = recon.backup
-                    val syncResult = syncStateDao.markSyncedWithTelegramRef(
-                        id = item.id,
-                        sha256 = sha256,
-                        backupRef = TelegramBackupRef(b.chatId, b.messageId, b.telegramFileId, b.telegramThumbFileId),
-                        expectedLocalUri = item.localUri,
-                        expectedSizeBytes = item.sizeBytes
-                    )
-                    if (syncResult is MediaStateMutationResult.RejectedSourceModified) {
-                        syncStateDao.clearUncertainUploadFlag(item.id)
-                        syncStateDao.transitionSyncState(item.id, SyncState.FAILED, SyncState.UPLOADING)
-                    }
-                    uploadFileStager.deleteStagedFile(item.id)
-                }
-
-                is TelegramReconciliationResult.NotFound,
-                is TelegramReconciliationResult.Ambiguous,
-                is TelegramReconciliationResult.Failed -> {
-                    // Never clear uncertain flag or retry upload blindly on bounded search miss.
-                    pendingIds.add(item.id)
-                }
+            if (reconcileSingleUncertainItem(item, pendingIds)) {
+                hasTerminalFailure = true
             }
         }
-        return if (pendingIds.isNotEmpty()) BackupDrainOutcome.ReconciliationPending(pendingIds) else null
+        return if (pendingIds.isNotEmpty()) {
+            BackupDrainOutcome.ReconciliationPending(
+                uncertainMediaIds = pendingIds,
+                terminalFailure = hasTerminalFailure
+            )
+        } else {
+            null
+        }
+    }
+
+    private suspend fun reconcileSingleUncertainItem(item: MediaItemEntity, pendingIds: MutableList<String>): Boolean {
+        val token = item.uploadCorrelationToken
+        val sha256 = item.sha256
+        if (token.isNullOrBlank() || sha256.isNullOrBlank()) {
+            pendingIds.add(item.id)
+            return false
+        }
+        val savedProgress = uploadReconciliationDao?.getByMediaId(item.id)
+        val resumeCursor = savedProgress
+            ?.takeIf { it.correlationToken == token }
+            ?.nextCursorMessageId
+            ?: 0L
+        val recon = telegramBackupGateway.findBackupByCorrelationToken(
+            correlationToken = token,
+            expectedSha256 = sha256,
+            expectedFileName = item.fileName,
+            expectedByteCount = item.sizeBytes.takeIf { it > 0L },
+            fromMessageId = resumeCursor
+        )
+        return handleUncertainReconciliationOutcome(
+            item,
+            token,
+            sha256,
+            savedProgress?.searchStage,
+            resumeCursor,
+            recon,
+            pendingIds
+        )
+    }
+
+    private suspend fun handleUncertainReconciliationOutcome(
+        item: MediaItemEntity,
+        token: String,
+        sha256: String,
+        savedStage: String?,
+        resumeCursor: Long,
+        recon: TelegramReconciliationResult,
+        pendingIds: MutableList<String>
+    ): Boolean {
+        var terminalFailure = false
+        when (recon) {
+            is TelegramReconciliationResult.Matched -> {
+                val b = recon.backup
+                val syncResult = syncStateDao.markSyncedWithTelegramRef(
+                    id = item.id,
+                    sha256 = sha256,
+                    backupRef = TelegramBackupRef(b.chatId, b.messageId, b.telegramFileId, b.telegramThumbFileId),
+                    expectedLocalUri = item.localUri,
+                    expectedSizeBytes = item.sizeBytes
+                )
+                if (syncResult is MediaStateMutationResult.RejectedSourceModified) {
+                    syncStateDao.clearUncertainUploadFlag(item.id)
+                    syncStateDao.transitionSyncState(item.id, SyncState.FAILED, SyncState.UPLOADING)
+                }
+                uploadReconciliationDao?.deleteByMediaId(item.id)
+                uploadFileStager.deleteStagedFile(item.id)
+            }
+
+            is TelegramReconciliationResult.SearchIncomplete -> {
+                uploadReconciliationDao?.upsert(
+                    UploadReconciliationEntity(
+                        mediaId = item.id,
+                        correlationToken = token,
+                        accountUserId = item.telegramChatId ?: 0L,
+                        chatId = item.telegramChatId ?: 0L,
+                        searchStage = "SAVED_MESSAGES_HISTORY",
+                        nextCursorMessageId = recon.nextCursor,
+                        lastAttemptEpochMs = nowMsProvider(),
+                        retryable = true,
+                        lastError = null
+                    )
+                )
+                pendingIds.add(item.id)
+            }
+
+            is TelegramReconciliationResult.Failed -> {
+                uploadReconciliationDao?.upsert(
+                    UploadReconciliationEntity(
+                        mediaId = item.id,
+                        correlationToken = token,
+                        accountUserId = item.telegramChatId ?: 0L,
+                        chatId = item.telegramChatId ?: 0L,
+                        searchStage = savedStage ?: "SAVED_MESSAGES_HISTORY",
+                        nextCursorMessageId = resumeCursor,
+                        lastAttemptEpochMs = nowMsProvider(),
+                        retryable = recon.retryable,
+                        lastError = recon.error.message
+                    )
+                )
+                if (!recon.retryable) terminalFailure = true
+                pendingIds.add(item.id)
+            }
+
+            is TelegramReconciliationResult.NotFound,
+            is TelegramReconciliationResult.Ambiguous -> {
+                // Never clear uncertain flag or retry upload blindly on search miss or ambiguity.
+                pendingIds.add(item.id)
+            }
+        }
+        return terminalFailure
     }
 
     private suspend fun processSingleQueuedItem(

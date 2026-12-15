@@ -11,9 +11,14 @@ import androidx.room.TypeConverters
     entities = [
         MediaItemEntity::class,
         BackupExecutionLeaseEntity::class,
-        FolderBackupPreferenceEntity::class
+        FolderBackupPreferenceEntity::class,
+        UploadReconciliationEntity::class,
+        PendingRestoreEntity::class,
+        RecoverySessionEntity::class,
+        ProcessedRecoveryMessageEntity::class,
+        RecoveryIntegrityConflictEntity::class
     ],
-    version = 3,
+    version = 5,
     exportSchema = true
 )
 @TypeConverters(PhotxTypeConverters::class)
@@ -32,4 +37,13 @@ public abstract class PhotxDatabase : RoomDatabase() {
 
     /** DAO managing device folder discovery and automatic backup preferences. */
     public abstract fun folderBackupDao(): FolderBackupDao
+
+    /** DAO persisting uncertain-upload reconciliation search cursors. */
+    public abstract fun uploadReconciliationDao(): UploadReconciliationDao
+
+    /** DAO persisting crash-recoverable MediaStore restoration intents. */
+    public abstract fun pendingRestoreDao(): PendingRestoreDao
+
+    /** DAO persisting fenced, atomic cross-device cloud recovery sessions. */
+    public abstract fun recoverySessionDao(): RecoverySessionDao
 }

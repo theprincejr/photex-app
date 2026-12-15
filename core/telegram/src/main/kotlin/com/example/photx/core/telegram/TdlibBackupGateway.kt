@@ -67,10 +67,25 @@ internal class TdlibBackupGateway(
         expectedSha256: String,
         expectedFileName: String?,
         expectedByteCount: Long?
+    ): TelegramReconciliationResult = findBackupByCorrelationToken(
+        correlationToken = correlationToken,
+        expectedSha256 = expectedSha256,
+        expectedFileName = expectedFileName,
+        expectedByteCount = expectedByteCount,
+        fromMessageId = 0L
+    )
+
+    override suspend fun findBackupByCorrelationToken(
+        correlationToken: String,
+        expectedSha256: String,
+        expectedFileName: String?,
+        expectedByteCount: Long?,
+        fromMessageId: Long
     ): TelegramReconciliationResult = withContext(dispatcherProvider.io) {
         if (!PhotxBackupMetadata.isValidCorrelationToken(correlationToken)) {
             return@withContext TelegramReconciliationResult.Failed(
-                AppError.Validation("Invalid correlation token for Telegram reconciliation.")
+                AppError.Validation("Invalid correlation token for Telegram reconciliation."),
+                retryable = false
             )
         }
         val (userId, chatId) = when (val ctx = resolveSavedMessagesContext()) {
@@ -83,9 +98,13 @@ internal class TdlibBackupGateway(
             correlationToken = correlationToken,
             expectedSha256 = expectedSha256,
             expectedFileName = expectedFileName,
-            expectedByteCount = expectedByteCount
+            expectedByteCount = expectedByteCount,
+            fromMessageId = fromMessageId
         )
     }
+
+    override suspend fun resolveRecoveryAccountContext(): Outcome<Pair<Long, Long>, AppError> =
+        withContext(dispatcherProvider.io) { resolveSavedMessagesContext() }
 
     override suspend fun discoverBackedUpDocuments(
         fromMessageId: Long,
@@ -488,36 +507,43 @@ internal class TdlibBackupGateway(
         correlationToken: String,
         expectedSha256: String,
         expectedFileName: String?,
-        expectedByteCount: Long?
+        expectedByteCount: Long?,
+        fromMessageId: Long = 0L
     ): TelegramReconciliationResult {
-        val searchResult = scanPagesForMatch(
-            userId = userId,
-            chatId = chatId,
-            correlationToken = correlationToken,
-            expectedSha256 = expectedSha256,
-            expectedFileName = expectedFileName,
-            expectedByteCount = expectedByteCount
-        ) { cursor ->
-            transport.searchSavedMessagesDocuments(
+        if (fromMessageId <= 0L) {
+            val searchResult = scanPagesForMatch(
+                userId = userId,
                 chatId = chatId,
-                senderUserId = userId,
-                query = correlationToken,
-                fromMessageId = cursor,
-                limit = SEARCH_PAGE_SIZE
-            )
-        }
-        if (searchResult !is TelegramReconciliationResult.NotFound) {
-            return searchResult
+                correlationToken = correlationToken,
+                expectedSha256 = expectedSha256,
+                expectedFileName = expectedFileName,
+                expectedByteCount = expectedByteCount,
+                startCursorMessageId = 0L
+            ) { cursor ->
+                transport.searchSavedMessagesDocuments(
+                    chatId = chatId,
+                    senderUserId = userId,
+                    query = correlationToken,
+                    fromMessageId = cursor,
+                    limit = SEARCH_PAGE_SIZE
+                )
+            }
+            if (searchResult !is TelegramReconciliationResult.NotFound &&
+                searchResult !is TelegramReconciliationResult.SearchIncomplete
+            ) {
+                return searchResult
+            }
         }
         // Telegram's server-side SearchChatMessages may not match hyphenated UUID tokens immediately;
-        // fall back to scanning recent Saved Messages history pages.
+        // fall back to scanning Saved Messages history pages starting from fromMessageId.
         return scanPagesForMatch(
             userId = userId,
             chatId = chatId,
             correlationToken = correlationToken,
             expectedSha256 = expectedSha256,
             expectedFileName = expectedFileName,
-            expectedByteCount = expectedByteCount
+            expectedByteCount = expectedByteCount,
+            startCursorMessageId = fromMessageId.coerceAtLeast(0L)
         ) { cursor ->
             transport.fetchSavedMessagesHistoryPage(
                 chatId = chatId,
@@ -534,10 +560,12 @@ internal class TdlibBackupGateway(
         expectedSha256: String,
         expectedFileName: String?,
         expectedByteCount: Long?,
+        startCursorMessageId: Long = 0L,
         fetchPage: suspend (cursorMessageId: Long) -> Outcome<TdlibSearchPage, AppError>
     ): TelegramReconciliationResult {
         val matches = mutableListOf<TelegramConfirmedBackup>()
-        var cursorMessageId = 0L
+        var cursorMessageId = startCursorMessageId
+        var reachedHistoryEnd = false
         for (pageIndex in 0 until MAX_SEARCH_PAGES) {
             val page = when (val pageOutcome = fetchPage(cursorMessageId)) {
                 is Outcome.Success -> pageOutcome.value
@@ -555,19 +583,24 @@ internal class TdlibBackupGateway(
                 )?.let(matches::add)
             }
             if (page.nextFromMessageId == 0L || page.nextFromMessageId == cursorMessageId) {
+                reachedHistoryEnd = true
                 break
             }
             cursorMessageId = page.nextFromMessageId
         }
-        return when (matches.size) {
-            0 -> TelegramReconciliationResult.NotFound
+        return when {
+            matches.size == 1 -> TelegramReconciliationResult.Matched(matches.single())
 
-            1 -> TelegramReconciliationResult.Matched(matches.single())
-
-            else -> TelegramReconciliationResult.Ambiguous(
+            matches.size > 1 -> TelegramReconciliationResult.Ambiguous(
                 candidateCount = matches.size,
                 reason = "Multiple Saved Messages documents matched correlation token '$correlationToken'."
             )
+
+            !reachedHistoryEnd && cursorMessageId > 0L -> TelegramReconciliationResult.SearchIncomplete(
+                nextCursor = cursorMessageId
+            )
+
+            else -> TelegramReconciliationResult.NotFound
         }
     }
 

@@ -7,9 +7,12 @@ import com.example.photx.core.database.BackupLeaseDao
 import com.example.photx.core.database.FolderBackupDao
 import com.example.photx.core.database.LocalReconciliationDao
 import com.example.photx.core.database.MediaDao
+import com.example.photx.core.database.PendingRestoreDao
 import com.example.photx.core.database.PhotxDatabase
 import com.example.photx.core.database.PhotxDatabaseMigrations
+import com.example.photx.core.database.RecoverySessionDao
 import com.example.photx.core.database.SyncStateDao
+import com.example.photx.core.database.UploadReconciliationDao
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -42,7 +45,12 @@ public object DatabaseModule {
         PhotxDatabase::class.java,
         DATABASE_NAME
     )
-        .addMigrations(PhotxDatabaseMigrations.MIGRATION_1_2, PhotxDatabaseMigrations.MIGRATION_2_3)
+        .addMigrations(
+            PhotxDatabaseMigrations.MIGRATION_1_2,
+            PhotxDatabaseMigrations.MIGRATION_2_3,
+            PhotxDatabaseMigrations.MIGRATION_3_4,
+            PhotxDatabaseMigrations.MIGRATION_4_5
+        )
         .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
         .build()
 
@@ -51,6 +59,16 @@ public object DatabaseModule {
 
     @Provides
     public fun provideFolderBackupDao(database: PhotxDatabase): FolderBackupDao = database.folderBackupDao()
+
+    @Provides
+    public fun provideUploadReconciliationDao(database: PhotxDatabase): UploadReconciliationDao =
+        database.uploadReconciliationDao()
+
+    @Provides
+    public fun providePendingRestoreDao(database: PhotxDatabase): PendingRestoreDao = database.pendingRestoreDao()
+
+    @Provides
+    public fun provideRecoverySessionDao(database: PhotxDatabase): RecoverySessionDao = database.recoverySessionDao()
 
     @Provides
     public fun provideMediaDao(database: PhotxDatabase): MediaDao = database.mediaDao()
