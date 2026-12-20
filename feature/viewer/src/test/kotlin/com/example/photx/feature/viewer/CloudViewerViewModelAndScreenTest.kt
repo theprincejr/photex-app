@@ -375,4 +375,46 @@ class CloudViewerViewModelAndScreenTest {
             assertEquals("Failed to start", failedLaunch.actionErrorMessage)
             assertEquals(SyncState.SYNCED, failedLaunch.items.first().syncState)
         }
+
+    @Test
+    fun `given api29 retry uri in SavedStateHandle_when recreated_then preserves uri until consumed`() = runTest {
+        val syncedItem = cloudItem(id = "synced-29").copy(
+            localUri = "content://media/external/images/media/29",
+            syncState = SyncState.SYNCED
+        )
+        val savedStateHandle = SavedStateHandle(mapOf(MediaViewerViewModel.ARG_MEDIA_ID to syncedItem.id))
+        val repo = FakeViewerRepository(syncedItem)
+        val scheduler = FakeBackupScheduler()
+
+        val vm1 = MediaViewerViewModel(
+            savedStateHandle = savedStateHandle,
+            galleryRepository = repo,
+            observeTimelineUseCase = ObserveGalleryTimelineUseCase(repo),
+            backupScheduler = scheduler,
+            refreshLocalMediaUseCase = RefreshLocalMediaUseCase(repo)
+        )
+        vm1.requestFreeUpItem(syncedItem.id)
+        vm1.uiState.first { it.pendingDeleteUris.isNotEmpty() }
+        vm1.markDeleteRequestLaunched()
+        vm1.markApi29ConsentPending("content://media/external/images/media/29")
+
+        // Simulate Activity/ViewModel recreation while API 29 consent dialog is open
+        val vm2 = MediaViewerViewModel(
+            savedStateHandle = savedStateHandle,
+            galleryRepository = repo,
+            observeTimelineUseCase = ObserveGalleryTimelineUseCase(repo),
+            backupScheduler = scheduler,
+            refreshLocalMediaUseCase = RefreshLocalMediaUseCase(repo)
+        )
+        val restored = vm2.uiState.first { it.pendingApi29RetryUri != null }
+        assertEquals("content://media/external/images/media/29", restored.pendingApi29RetryUri)
+        assertEquals("content://media/external/images/media/29", vm2.consumeApi29RetryUri())
+        assertEquals(null, vm2.consumeApi29RetryUri())
+
+        // Retry failure keeps SYNCED and clears pending state
+        vm2.onDeleteLaunchFailed("Retry failed")
+        val afterRetryFail = vm2.uiState.first { it.pendingDeleteUris.isEmpty() }
+        assertEquals(SyncState.SYNCED, afterRetryFail.items.first().syncState)
+        assertEquals("Retry failed", afterRetryFail.actionErrorMessage)
+    }
 }

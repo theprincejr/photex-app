@@ -164,7 +164,7 @@ internal class AndroidTdlibGateway :
         )
         val content = TdApi.InputMessageDocument(inputDocument, TdApi.FormattedText(caption, null))
         val request = TdApi.SendMessage(chatId, null, null, null, null, content)
-        return sendQuery<TdApi.Message, Long>(request) { tempMessage ->
+        return sendQuery<TdApi.Message, Long>(request, timeoutMs = null) { tempMessage ->
             Outcome.Success(tempMessage.id)
         }
     }

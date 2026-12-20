@@ -184,8 +184,10 @@ public interface GalleryRepository {
      * Confirms [expectedLocalUri] is absent (`CONFIRMED_MISSING`) and conditionally transitions
      * the matching `SYNCED` record to `CLOUD_ONLY` without altering unrelated or modified rows.
      */
-    public suspend fun completeFreeUpAfterLocalDeletion(id: String, expectedLocalUri: String): CompleteFreeUpResult =
-        CompleteFreeUpResult.STALE_ITEM
+    public suspend fun completeFreeUpAfterLocalDeletion(
+        id: String,
+        expectedLocalUri: String
+    ): CompleteFreeUpResult = CompleteFreeUpResult.STALE_ITEM
 
     /**
      * Verifies all `SYNCED` local items against Telegram Saved Messages and returns their local URIs

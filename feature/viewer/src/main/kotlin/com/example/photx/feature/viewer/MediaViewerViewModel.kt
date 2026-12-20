@@ -59,6 +59,7 @@ public data class MediaViewerUiState(
     public val pendingDeleteItemId: String = "",
     public val pendingDeleteUris: List<String> = emptyList(),
     public val pendingDeleteLaunched: Boolean = false,
+    public val pendingApi29RetryUri: String? = null,
     public val actionFeedbackMessage: String? = null,
     public val actionErrorMessage: String? = null
 )
@@ -83,7 +84,8 @@ public class MediaViewerViewModel @Inject constructor(
         ViewerActionMutableState(
             pendingDeleteItemId = savedStateHandle.get<String>(KEY_PENDING_DELETE_ITEM_ID).orEmpty(),
             pendingDeleteUris = savedStateHandle.get<ArrayList<String>>(KEY_PENDING_DELETE_URIS)?.toList().orEmpty(),
-            pendingDeleteLaunched = savedStateHandle.get<Boolean>(KEY_PENDING_DELETE_LAUNCHED) == true
+            pendingDeleteLaunched = savedStateHandle.get<Boolean>(KEY_PENDING_DELETE_LAUNCHED) == true,
+            pendingApi29RetryUri = savedStateHandle.get<String>(KEY_PENDING_API29_RETRY_URI)
         )
     )
 
@@ -121,6 +123,7 @@ public class MediaViewerViewModel @Inject constructor(
             pendingDeleteItemId = actions.pendingDeleteItemId,
             pendingDeleteUris = actions.pendingDeleteUris,
             pendingDeleteLaunched = actions.pendingDeleteLaunched,
+            pendingApi29RetryUri = actions.pendingApi29RetryUri,
             actionFeedbackMessage = actions.feedbackMessage,
             actionErrorMessage = actions.errorMessage
         )
@@ -239,13 +242,14 @@ public class MediaViewerViewModel @Inject constructor(
             }
             when (val verified = galleryRepository.verifyRemoteBackupForDeletion(itemId)) {
                 is Outcome.Success -> {
-                    savePendingDelete(itemId = itemId, uris = listOf(uri), launched = false)
+                    savedStateHandle.savePendingDelete(itemId = itemId, uris = listOf(uri), launched = false)
                     actionState.update {
                         it.copy(
                             isVerifyingFreeUp = false,
                             pendingDeleteItemId = itemId,
                             pendingDeleteUris = listOf(uri),
                             pendingDeleteLaunched = false,
+                            pendingApi29RetryUri = null,
                             errorMessage = null
                         )
                     }
@@ -263,13 +267,27 @@ public class MediaViewerViewModel @Inject constructor(
         actionState.update { it.copy(pendingDeleteLaunched = true) }
     }
 
+    public fun markApi29ConsentPending(uri: String) {
+        savedStateHandle[KEY_PENDING_API29_RETRY_URI] = uri
+        actionState.update { it.copy(pendingApi29RetryUri = uri) }
+    }
+
+    public fun consumeApi29RetryUri(): String? {
+        val uri = actionState.value.pendingApi29RetryUri
+            ?: savedStateHandle.get<String>(KEY_PENDING_API29_RETRY_URI)
+        savedStateHandle.remove<String>(KEY_PENDING_API29_RETRY_URI)
+        actionState.update { it.copy(pendingApi29RetryUri = null) }
+        return uri
+    }
+
     public fun onDeleteLaunchFailed(message: String) {
-        clearPendingDeleteSavedState()
+        savedStateHandle.clearPendingDelete()
         actionState.update {
             it.copy(
                 pendingDeleteItemId = "",
                 pendingDeleteUris = emptyList(),
                 pendingDeleteLaunched = false,
+                pendingApi29RetryUri = null,
                 feedbackMessage = null,
                 errorMessage = message
             )
@@ -280,12 +298,13 @@ public class MediaViewerViewModel @Inject constructor(
         val currentAction = actionState.value
         val targetItemId = currentAction.pendingDeleteItemId.ifBlank { currentItemId }
         val targetUri = currentAction.pendingDeleteUris.firstOrNull().orEmpty()
-        clearPendingDeleteSavedState()
+        savedStateHandle.clearPendingDelete()
         actionState.update {
             it.copy(
                 pendingDeleteItemId = "",
                 pendingDeleteUris = emptyList(),
                 pendingDeleteLaunched = false,
+                pendingApi29RetryUri = null,
                 feedbackMessage = null,
                 errorMessage = null
             )
@@ -322,18 +341,6 @@ public class MediaViewerViewModel @Inject constructor(
         }
     }
 
-    private fun savePendingDelete(itemId: String, uris: List<String>, launched: Boolean) {
-        savedStateHandle[KEY_PENDING_DELETE_ITEM_ID] = itemId
-        savedStateHandle[KEY_PENDING_DELETE_URIS] = ArrayList(uris)
-        savedStateHandle[KEY_PENDING_DELETE_LAUNCHED] = launched
-    }
-
-    private fun clearPendingDeleteSavedState() {
-        savedStateHandle.remove<String>(KEY_PENDING_DELETE_ITEM_ID)
-        savedStateHandle.remove<ArrayList<String>>(KEY_PENDING_DELETE_URIS)
-        savedStateHandle.remove<Boolean>(KEY_PENDING_DELETE_LAUNCHED)
-    }
-
     public fun clearActionMessages() {
         actionState.update { it.copy(feedbackMessage = null, errorMessage = null) }
     }
@@ -343,14 +350,30 @@ public class MediaViewerViewModel @Inject constructor(
         val pendingDeleteItemId: String = "",
         val pendingDeleteUris: List<String> = emptyList(),
         val pendingDeleteLaunched: Boolean = false,
+        val pendingApi29RetryUri: String? = null,
         val feedbackMessage: String? = null,
         val errorMessage: String? = null
     )
 
     public companion object {
         public const val ARG_MEDIA_ID: String = "mediaId"
-        private const val KEY_PENDING_DELETE_ITEM_ID: String = "pending_delete_item_id"
-        private const val KEY_PENDING_DELETE_URIS: String = "pending_delete_uris"
-        private const val KEY_PENDING_DELETE_LAUNCHED: String = "pending_delete_launched"
+        internal const val KEY_PENDING_DELETE_ITEM_ID: String = "pending_delete_item_id"
+        internal const val KEY_PENDING_DELETE_URIS: String = "pending_delete_uris"
+        internal const val KEY_PENDING_DELETE_LAUNCHED: String = "pending_delete_launched"
+        internal const val KEY_PENDING_API29_RETRY_URI: String = "pending_api29_retry_uri"
     }
+}
+
+private fun SavedStateHandle.savePendingDelete(itemId: String, uris: List<String>, launched: Boolean) {
+    this[MediaViewerViewModel.KEY_PENDING_DELETE_ITEM_ID] = itemId
+    this[MediaViewerViewModel.KEY_PENDING_DELETE_URIS] = ArrayList(uris)
+    this[MediaViewerViewModel.KEY_PENDING_DELETE_LAUNCHED] = launched
+    remove<String>(MediaViewerViewModel.KEY_PENDING_API29_RETRY_URI)
+}
+
+private fun SavedStateHandle.clearPendingDelete() {
+    remove<String>(MediaViewerViewModel.KEY_PENDING_DELETE_ITEM_ID)
+    remove<ArrayList<String>>(MediaViewerViewModel.KEY_PENDING_DELETE_URIS)
+    remove<Boolean>(MediaViewerViewModel.KEY_PENDING_DELETE_LAUNCHED)
+    remove<String>(MediaViewerViewModel.KEY_PENDING_API29_RETRY_URI)
 }

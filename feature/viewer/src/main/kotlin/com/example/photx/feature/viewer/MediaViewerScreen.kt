@@ -119,12 +119,10 @@ public fun MediaViewerRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var pendingApi29RetryUri by remember { mutableStateOf<String?>(null) }
     val deleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        val api29Uri = pendingApi29RetryUri
-        pendingApi29RetryUri = null
+        val api29Uri = viewModel.consumeApi29RetryUri()
         if (api29Uri != null) {
             handleApi29ConsentResult(
                 context = context,
@@ -148,7 +146,7 @@ public fun MediaViewerRoute(
                     deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
                 },
                 onApi29Recoverable = { uriStr, sender ->
-                    pendingApi29RetryUri = uriStr
+                    viewModel.markApi29ConsentPending(uriStr)
                     deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
                 },
                 onDirectDeleted = { deleted -> viewModel.onLocalDeletionResult(deleted) },
