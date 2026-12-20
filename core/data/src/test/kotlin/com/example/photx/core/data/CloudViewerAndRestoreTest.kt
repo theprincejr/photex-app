@@ -120,6 +120,8 @@ class CloudViewerAndRestoreTest {
         var insertCalls = 0
         var deletedUris = mutableListOf<String>()
         var markerMatchUri: String? = null
+        var uriShaOverride: String? = null
+        var lastSourceFileSha: String? = null
 
         override suspend fun restoreImageToMediaStore(
             sourceFile: File,
@@ -131,7 +133,17 @@ class CloudViewerAndRestoreTest {
             return if (failInsert) {
                 Outcome.Failure(AppError.Io("Simulated MediaStore failure"))
             } else {
+                lastSourceFileSha = (computeFileSha256(sourceFile) as? Outcome.Success)?.value
                 Outcome.Success("content://media/external/images/media/999")
+            }
+        }
+
+        override suspend fun computeUriSha256(contentUri: String): Outcome<String, AppError> {
+            val sha = uriShaOverride ?: lastSourceFileSha
+            return if (sha != null) {
+                Outcome.Success(sha)
+            } else {
+                Outcome.Failure(AppError.Io("Missing URI hash"))
             }
         }
 
@@ -162,6 +174,12 @@ class CloudViewerAndRestoreTest {
 
     private class FakeGateway(private val bytesToWrite: ByteArray, var failCount: Int = 0) : TelegramBackupGateway {
         var downloadCalls = 0
+        val evictedTargets = mutableListOf<Pair<Long, Long>>()
+
+        override suspend fun evictCachedTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> {
+            evictedTargets.add(chatId to messageId)
+            return Outcome.Success(true)
+        }
 
         override suspend fun sendStagedDocument(request: TelegramBackupUploadRequest): TelegramUploadResult =
             TelegramUploadResult.DefiniteFailure(AppError.Io("unused"))
@@ -369,6 +387,7 @@ class CloudViewerAndRestoreTest {
 
             val restorer = FakeRestorer().apply {
                 markerMatchUri = "content://media/external/images/media/777"
+                uriShaOverride = sha
             }
             val repo = DefaultGalleryRepository(
                 daos = PhotxMediaDaos(database.mediaDao(), database.syncStateDao(), database.localReconciliationDao()),
@@ -386,5 +405,34 @@ class CloudViewerAndRestoreTest {
             assertEquals(0, restorer.insertCalls)
             assertEquals(SyncState.SYNCED, database.mediaDao().getById("id-6")!!.syncState)
             assertEquals(null, database.pendingRestoreDao().getByMediaId("id-6"))
+        }
+
+    @Test
+    fun `given corrupted mediastore destination_when restoring_then preserves cloud only and skips eviction`() =
+        runTest {
+            val bytes = "verified-original-bytes".toByteArray()
+            val sha = sha256Hex(bytes)
+            database.mediaDao().upsertDiscoveredCloudOnly(cloudEntity("id-7", sha, bytes.size.toLong()))
+
+            val restorer = FakeRestorer().apply {
+                uriShaOverride = "0".repeat(64)
+            }
+            val gateway = FakeGateway(bytes)
+            val repo = DefaultGalleryRepository(
+                daos = PhotxMediaDaos(database.mediaDao(), database.syncStateDao(), database.localReconciliationDao()),
+                mediaServices = buildServices(),
+                activeUploadRegistry = stubRegistry,
+                dispatcherProvider = dispatchers,
+                telegramBackupGateway = gateway,
+                restoreCacheDir = tempFolder.newFolder("viewer_originals_7"),
+                mediaStoreRestorer = restorer
+            )
+
+            val result = repo.restoreCloudItemToDevice("id-7")
+            assertTrue(result is Outcome.Failure)
+            assertEquals(SyncState.CLOUD_ONLY, database.mediaDao().getById("id-7")!!.syncState)
+            assertEquals(null, database.mediaDao().getById("id-7")!!.localUri)
+            assertEquals(listOf("content://media/external/images/media/999"), restorer.deletedUris)
+            assertTrue(gateway.evictedTargets.isEmpty())
         }
 }

@@ -195,7 +195,7 @@ class TdlibBackupGatewayTest {
         var lastSubmittedPath: String? = null
         var lastSubmittedCaption: String? = null
         var lastSubmittedThumbPath: String? = null
-        var onSubmit: (Long, String, String) -> Outcome<Long, AppError> = { _, _, _ -> Outcome.Success(1L) }
+        var onSubmit: suspend (Long, String, String) -> Outcome<Long, AppError> = { _, _, _ -> Outcome.Success(1L) }
         var searchPages: List<TdlibSearchPage> = emptyList()
         val downloadedFileIds = mutableListOf<Int>()
         var downloadSourcePath: String? = null
@@ -356,5 +356,33 @@ class TdlibBackupGatewayTest {
             val evicted = gateway.evictCachedTelegramFileIfSafe(42L, 500L)
             assertEquals(Outcome.Success(true), evicted)
             assertEquals(listOf(42L to 500L), transport.deletedMessageTargets)
+        }
+
+    @Test
+    fun `given hanging submitDocumentMessage_when submit response times out_then returns uncertain not failure`() =
+        runTest {
+            val stagedFile = tempFolder.newFile("hang.staged").apply { writeBytes(ByteArray(64)) }
+            val transport = FakeTdlibBackupTransport(userId = 42L, savedChatId = 42L)
+            transport.onSubmit = { _, _, _ ->
+                delay(500L)
+                Outcome.Success(1048576L)
+            }
+            val gateway = TdlibBackupGateway(
+                transport = transport,
+                dispatcherProvider = dispatchers,
+                confirmationTimeoutMs = 1_000L,
+                verifyTimeoutMs = 50L,
+                submitResponseTimeoutMs = 40L
+            )
+            val result = gateway.sendStagedDocument(
+                TelegramBackupUploadRequest(
+                    stagedFilePath = stagedFile.absolutePath,
+                    fileName = "hang.jpg",
+                    mimeType = "image/jpeg",
+                    expectedByteCount = 64L,
+                    metadata = PhotxBackupMetadata(sha256 = sha, correlationToken = token)
+                )
+            )
+            assertTrue(result is TelegramUploadResult.Uncertain)
         }
 }

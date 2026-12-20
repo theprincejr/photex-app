@@ -42,7 +42,8 @@ internal class TdlibBackupGateway(
     private val transport: TdlibBackupTransport,
     private val dispatcherProvider: DispatcherProvider,
     private val confirmationTimeoutMs: Long = DEFAULT_CONFIRMATION_TIMEOUT_MS,
-    private val verifyTimeoutMs: Long = DEFAULT_VERIFY_TIMEOUT_MS
+    private val verifyTimeoutMs: Long = DEFAULT_VERIFY_TIMEOUT_MS,
+    private val submitResponseTimeoutMs: Long = DEFAULT_SUBMIT_RESPONSE_TIMEOUT_MS
 ) : TelegramBackupGateway {
     private val originalDownloadMutex = Mutex()
     override suspend fun sendStagedDocument(request: TelegramBackupUploadRequest): TelegramUploadResult =
@@ -510,14 +511,20 @@ internal class TdlibBackupGateway(
                 }
             }
         }
-        val tempId = when (
-            val submitOutcome = transport.submitDocumentMessage(
+        val submitOutcome = withTimeoutOrNull(submitResponseTimeoutMs) {
+            transport.submitDocumentMessage(
                 chatId = chatId,
                 stagedFilePath = request.stagedFilePath,
                 caption = caption,
                 thumbnailFilePath = request.thumbnailFilePath
             )
-        ) {
+        } ?: run {
+            updateWaiter.cancel()
+            return@coroutineScope TelegramUploadResult.Uncertain(
+                reason = "Timed out awaiting TDLib submission response; reconciliation required."
+            )
+        }
+        val tempId = when (submitOutcome) {
             is Outcome.Success -> submitOutcome.value
 
             is Outcome.Failure -> {
@@ -542,28 +549,6 @@ internal class TdlibBackupGateway(
                 reason = "Timed out or disconnected before TDLib confirmed server message ID."
             )
         }
-    }
-
-    private fun mapSucceededUpdate(
-        update: TdlibSendUpdate.Succeeded,
-        expectedChatId: Long,
-        request: TelegramBackupUploadRequest
-    ): TelegramUploadResult = if (update.messageId <= 0L || update.chatId != expectedChatId) {
-        TelegramUploadResult.Uncertain(
-            reason = "TDLib confirmation had unexpected chat (${update.chatId}) or messageId (${update.messageId})."
-        )
-    } else {
-        TelegramUploadResult.Confirmed(
-            TelegramConfirmedBackup(
-                chatId = update.chatId,
-                messageId = update.messageId,
-                telegramFileId = update.telegramFileId,
-                telegramThumbFileId = update.telegramThumbFileId,
-                metadata = request.metadata,
-                fileName = update.fileName.ifBlank { request.fileName },
-                byteCount = update.byteCount.takeIf { it > 0L } ?: request.expectedByteCount
-            )
-        )
     }
 
     private suspend fun searchAllPagesForMatch(
@@ -672,11 +657,34 @@ internal class TdlibBackupGateway(
     internal companion object {
         const val DEFAULT_CONFIRMATION_TIMEOUT_MS: Long = 300_000L
         const val DEFAULT_VERIFY_TIMEOUT_MS: Long = 20_000L
+        const val DEFAULT_SUBMIT_RESPONSE_TIMEOUT_MS: Long = 30_000L
         const val SEARCH_PAGE_SIZE: Int = 50
         const val MAX_SEARCH_PAGES: Int = 10
         const val MAX_DISCOVERY_PAGE_SIZE: Int = 100
         const val STREAM_BUFFER_BYTES: Int = 65_536
     }
+}
+
+private fun mapSucceededUpdate(
+    update: TdlibSendUpdate.Succeeded,
+    expectedChatId: Long,
+    request: TelegramBackupUploadRequest
+): TelegramUploadResult = if (update.messageId <= 0L || update.chatId != expectedChatId) {
+    TelegramUploadResult.Uncertain(
+        reason = "TDLib confirmation had unexpected chat (${update.chatId}) or messageId (${update.messageId})."
+    )
+} else {
+    TelegramUploadResult.Confirmed(
+        TelegramConfirmedBackup(
+            chatId = update.chatId,
+            messageId = update.messageId,
+            telegramFileId = update.telegramFileId,
+            telegramThumbFileId = update.telegramThumbFileId,
+            metadata = request.metadata,
+            fileName = update.fileName.ifBlank { request.fileName },
+            byteCount = update.byteCount.takeIf { it > 0L } ?: request.expectedByteCount
+        )
+    )
 }
 
 private fun validateCandidate(

@@ -887,6 +887,16 @@ internal class DefaultGalleryRepository(
         restoredUri: String,
         restorer: MediaStoreRestorer
     ): Outcome<RestoreToDeviceResult, AppError> {
+        val expectedSha = item.sha256.orEmpty()
+        if (expectedSha.isNotBlank()) {
+            val destSha = (restorer.computeUriSha256(restoredUri) as? Outcome.Success)?.value
+            if (destSha == null || !destSha.equals(expectedSha, ignoreCase = true)) {
+                compensateFailedRestore(item.id, restoredUri, restorer)
+                return Outcome.Failure(
+                    AppError.Validation("Restore destination SHA-256 verification failed for id=${item.id}.")
+                )
+            }
+        }
         val outcome: Outcome<RestoreToDeviceResult, AppError> = try {
             when (val mutation = mediaDao.markRestoredToDevice(id = item.id, localUri = restoredUri)) {
                 is MediaStateMutationResult.Applied -> {
