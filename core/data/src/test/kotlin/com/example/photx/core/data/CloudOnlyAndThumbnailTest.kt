@@ -21,6 +21,7 @@ import com.example.photx.core.domain.backup.TelegramThumbnailSource
 import com.example.photx.core.domain.backup.TelegramUploadResult
 import com.example.photx.core.domain.gallery.ActiveUploadRegistry
 import com.example.photx.core.domain.gallery.ActiveUploadSnapshot
+import com.example.photx.core.domain.gallery.CompleteFreeUpResult
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.domain.gallery.MediaScanScope
 import com.example.photx.core.media.LocalThumbnailGenerator
@@ -282,8 +283,71 @@ class CloudOnlyAndThumbnailTest {
         assertTrue(500 !in gateway.downloadedThumbIds)
     }
 
+    @Test
+    fun `given verified synced item_when completing free up_then transitions only on confirmed missing`() = runTest {
+        val uri = "content://media/external/images/media/301"
+        scannedItems.add(
+            ScannedMediaItem(
+                localUri = uri,
+                mediaType = MediaType.IMAGE,
+                fileName = "freeup.jpg",
+                mimeType = "image/jpeg",
+                sizeBytes = 2048L,
+                width = 100,
+                height = 100,
+                durationMs = 0L,
+                takenAt = 1000L,
+                relativePath = "DCIM/Camera/"
+            )
+        )
+        assertTrue(repo.refreshLocalMedia(MediaScanScope()) is Outcome.Success)
+        val id = db.mediaDao().findByLocalUri(uri)!!.id
+        val sha = "c".repeat(64)
+        db.syncStateDao().transitionSyncState(id, SyncState.QUEUED)
+        db.syncStateDao().transitionSyncState(id, SyncState.UPLOADING)
+        db.syncStateDao().beginUncertainUpload(id, "corr-301")
+        db.syncStateDao().markSyncedWithTelegramRef(id, sha, TelegramBackupRef(42L, 501L, 701, 702))
+
+        gateway.directVerifyMatch = TelegramConfirmedBackup(
+            chatId = 42L,
+            messageId = 501L,
+            telegramFileId = 701,
+            telegramThumbFileId = 702,
+            metadata = PhotxBackupMetadata(sha, "corr-301"),
+            fileName = "freeup.jpg",
+            byteCount = 2048L
+        )
+        assertTrue(repo.verifyRemoteBackupForDeletion(id) is Outcome.Success)
+        assertEquals(1, gateway.directVerifyCalls)
+        assertEquals(0, gateway.correlationSearchCalls)
+
+        // File still exists on device -> STILL_EXISTS, stays SYNCED
+        assertEquals(CompleteFreeUpResult.STILL_EXISTS, repo.completeFreeUpAfterLocalDeletion(id, uri))
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById(id)!!.syncState)
+
+        // Stale expectedLocalUri -> STALE_ITEM, stays SYNCED
+        scannedItems.clear()
+        missingUris.add(uri)
+        assertEquals(
+            CompleteFreeUpResult.STALE_ITEM,
+            repo.completeFreeUpAfterLocalDeletion(id, "content://media/external/images/media/999")
+        )
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById(id)!!.syncState)
+
+        // Confirmed missing + matching URI/account -> TRANSITIONED to CLOUD_ONLY + cache eviction triggered
+        assertEquals(CompleteFreeUpResult.TRANSITIONED, repo.completeFreeUpAfterLocalDeletion(id, uri))
+        val entity = db.mediaDao().getById(id)!!
+        assertEquals(SyncState.CLOUD_ONLY, entity.syncState)
+        assertNull(entity.localUri)
+        assertEquals(listOf(42L to 501L), gateway.evictedTargets)
+    }
+
     private class FakeCloudGateway : TelegramBackupGateway {
         var remoteMatch: TelegramConfirmedBackup? = null
+        var directVerifyMatch: TelegramConfirmedBackup? = null
+        var directVerifyCalls = 0
+        var correlationSearchCalls = 0
+        val evictedTargets = mutableListOf<Pair<Long, Long>>()
         var discoveryPages: List<TelegramDiscoveryPage> = emptyList()
         val downloadedThumbIds = mutableListOf<Int>()
         var shouldFailThumbDownload = false
@@ -297,8 +361,29 @@ class CloudOnlyAndThumbnailTest {
             expectedSha256: String,
             expectedFileName: String?,
             expectedByteCount: Long?
-        ): TelegramReconciliationResult = remoteMatch?.let { TelegramReconciliationResult.Matched(it) }
-            ?: TelegramReconciliationResult.NotFound
+        ): TelegramReconciliationResult {
+            correlationSearchCalls += 1
+            return remoteMatch?.let { TelegramReconciliationResult.Matched(it) }
+                ?: TelegramReconciliationResult.NotFound
+        }
+
+        override suspend fun verifyBackedUpMessage(
+            chatId: Long,
+            messageId: Long,
+            correlationToken: String,
+            expectedSha256: String,
+            expectedFileName: String?,
+            expectedByteCount: Long?
+        ): TelegramReconciliationResult {
+            directVerifyCalls += 1
+            return (directVerifyMatch ?: remoteMatch)?.let { TelegramReconciliationResult.Matched(it) }
+                ?: TelegramReconciliationResult.NotFound
+        }
+
+        override suspend fun evictCachedTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> {
+            evictedTargets.add(chatId to messageId)
+            return Outcome.Success(true)
+        }
 
         override suspend fun discoverBackedUpDocuments(
             fromMessageId: Long,

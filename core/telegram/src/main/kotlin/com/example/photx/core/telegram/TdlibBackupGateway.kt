@@ -41,7 +41,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class TdlibBackupGateway(
     private val transport: TdlibBackupTransport,
     private val dispatcherProvider: DispatcherProvider,
-    private val confirmationTimeoutMs: Long = DEFAULT_CONFIRMATION_TIMEOUT_MS
+    private val confirmationTimeoutMs: Long = DEFAULT_CONFIRMATION_TIMEOUT_MS,
+    private val verifyTimeoutMs: Long = DEFAULT_VERIFY_TIMEOUT_MS
 ) : TelegramBackupGateway {
     private val originalDownloadMutex = Mutex()
     override suspend fun sendStagedDocument(request: TelegramBackupUploadRequest): TelegramUploadResult =
@@ -105,6 +106,69 @@ internal class TdlibBackupGateway(
 
     override suspend fun resolveRecoveryAccountContext(): Outcome<Pair<Long, Long>, AppError> =
         withContext(dispatcherProvider.io) { resolveSavedMessagesContext() }
+
+    @Suppress("LongParameterList", "ReturnCount")
+    override suspend fun verifyBackedUpMessage(
+        chatId: Long,
+        messageId: Long,
+        correlationToken: String,
+        expectedSha256: String,
+        expectedFileName: String?,
+        expectedByteCount: Long?
+    ): TelegramReconciliationResult = withContext(dispatcherProvider.io) {
+        if (!PhotxBackupMetadata.isValidCorrelationToken(correlationToken)) {
+            return@withContext TelegramReconciliationResult.Failed(
+                AppError.Validation("Invalid correlation token for Telegram verification."),
+                retryable = false
+            )
+        }
+        val (userId, savedChatId) = when (val ctx = resolveSavedMessagesContext()) {
+            is Outcome.Success -> ctx.value
+            is Outcome.Failure -> return@withContext TelegramReconciliationResult.Failed(ctx.error)
+        }
+        if (chatId != savedChatId || messageId <= 0L) {
+            return@withContext TelegramReconciliationResult.Failed(
+                AppError.Validation("Remote Telegram reference does not match Saved Messages."),
+                retryable = false
+            )
+        }
+        val msgOutcome = withTimeoutOrNull(verifyTimeoutMs) {
+            transport.getMessageDocument(chatId, messageId)
+        } ?: return@withContext TelegramReconciliationResult.Failed(
+            AppError.Network("Timed out verifying backup in Telegram Saved Messages.", isRetryable = true),
+            retryable = true
+        )
+        val candidate = when (msgOutcome) {
+            is Outcome.Failure -> return@withContext TelegramReconciliationResult.Failed(msgOutcome.error)
+            is Outcome.Success -> msgOutcome.value
+        }
+        val validated = validateCandidate(
+            candidate = candidate,
+            expectedChatId = savedChatId,
+            expectedUserId = userId,
+            correlationToken = correlationToken,
+            expectedSha256 = expectedSha256,
+            expectedFileName = expectedFileName,
+            expectedByteCount = expectedByteCount
+        )
+        if (validated != null) {
+            TelegramReconciliationResult.Matched(validated)
+        } else {
+            TelegramReconciliationResult.NotFound
+        }
+    }
+
+    override suspend fun evictCachedTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> =
+        withContext(dispatcherProvider.io) {
+            val (_, savedChatId) = when (val ctx = resolveSavedMessagesContext()) {
+                is Outcome.Success -> ctx.value
+                is Outcome.Failure -> return@withContext ctx
+            }
+            if (chatId != savedChatId || messageId <= 0L) {
+                return@withContext Outcome.Success(false)
+            }
+            transport.deleteTelegramFileIfSafe(chatId, messageId)
+        }
 
     override suspend fun discoverBackedUpDocuments(
         fromMessageId: Long,
@@ -605,59 +669,60 @@ internal class TdlibBackupGateway(
         }
     }
 
-    private fun validateCandidate(
-        candidate: TdlibCandidateDocument,
-        expectedChatId: Long,
-        expectedUserId: Long,
-        correlationToken: String,
-        expectedSha256: String,
-        expectedFileName: String?,
-        expectedByteCount: Long?
-    ): TelegramConfirmedBackup? {
-        val decoded = if (isCandidateEligible(candidate, expectedChatId, expectedUserId)) {
-            PhotxBackupMetadataCodec.decode(candidate.caption) as? BackupMetadataDecodeResult.Valid
-        } else {
-            null
-        }
-        val metadata = decoded?.metadata?.takeIf {
-            it.correlationToken == correlationToken && it.sha256 == expectedSha256
-        }
-        val fileNameMatches = expectedFileName == null ||
-            candidate.fileName.isBlank() ||
-            candidate.fileName == expectedFileName ||
-            candidate.fileName.endsWith(".staged")
-        val sizeMatches = expectedByteCount == null ||
-            candidate.byteCount <= 0L ||
-            candidate.byteCount == expectedByteCount
-        return if (metadata != null && fileNameMatches && sizeMatches) {
-            TelegramConfirmedBackup(
-                chatId = candidate.chatId,
-                messageId = candidate.messageId,
-                telegramFileId = candidate.telegramFileId,
-                telegramThumbFileId = candidate.telegramThumbFileId,
-                metadata = metadata,
-                fileName = candidate.fileName.ifBlank { expectedFileName.orEmpty() },
-                byteCount = candidate.byteCount
-            )
-        } else {
-            null
-        }
-    }
-
-    private fun isCandidateEligible(
-        candidate: TdlibCandidateDocument,
-        expectedChatId: Long,
-        expectedUserId: Long
-    ): Boolean = candidate.chatId == expectedChatId &&
-        candidate.senderUserId == expectedUserId &&
-        candidate.messageId > 0L &&
-        !candidate.isSendingPending
-
     internal companion object {
         const val DEFAULT_CONFIRMATION_TIMEOUT_MS: Long = 300_000L
+        const val DEFAULT_VERIFY_TIMEOUT_MS: Long = 20_000L
         const val SEARCH_PAGE_SIZE: Int = 50
         const val MAX_SEARCH_PAGES: Int = 10
         const val MAX_DISCOVERY_PAGE_SIZE: Int = 100
         const val STREAM_BUFFER_BYTES: Int = 65_536
     }
 }
+
+private fun validateCandidate(
+    candidate: TdlibCandidateDocument,
+    expectedChatId: Long,
+    expectedUserId: Long,
+    correlationToken: String,
+    expectedSha256: String,
+    expectedFileName: String?,
+    expectedByteCount: Long?
+): TelegramConfirmedBackup? {
+    val decoded = if (isCandidateEligible(candidate, expectedChatId, expectedUserId)) {
+        PhotxBackupMetadataCodec.decode(candidate.caption) as? BackupMetadataDecodeResult.Valid
+    } else {
+        null
+    }
+    val metadata = decoded?.metadata?.takeIf {
+        it.correlationToken == correlationToken && it.sha256 == expectedSha256
+    }
+    val fileNameMatches = expectedFileName == null ||
+        candidate.fileName.isBlank() ||
+        candidate.fileName == expectedFileName ||
+        candidate.fileName.endsWith(".staged")
+    val sizeMatches = expectedByteCount == null ||
+        candidate.byteCount <= 0L ||
+        candidate.byteCount == expectedByteCount
+    return if (metadata != null && fileNameMatches && sizeMatches) {
+        TelegramConfirmedBackup(
+            chatId = candidate.chatId,
+            messageId = candidate.messageId,
+            telegramFileId = candidate.telegramFileId,
+            telegramThumbFileId = candidate.telegramThumbFileId,
+            metadata = metadata,
+            fileName = candidate.fileName.ifBlank { expectedFileName.orEmpty() },
+            byteCount = candidate.byteCount
+        )
+    } else {
+        null
+    }
+}
+
+private fun isCandidateEligible(
+    candidate: TdlibCandidateDocument,
+    expectedChatId: Long,
+    expectedUserId: Long
+): Boolean = candidate.chatId == expectedChatId &&
+    candidate.senderUserId == expectedUserId &&
+    candidate.messageId > 0L &&
+    !candidate.isSendingPending

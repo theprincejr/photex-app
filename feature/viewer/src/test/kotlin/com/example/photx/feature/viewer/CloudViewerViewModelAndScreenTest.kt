@@ -13,6 +13,7 @@ import com.example.photx.core.domain.backup.CloudDownloadProgress
 import com.example.photx.core.domain.backup.PhotxBackupMetadata
 import com.example.photx.core.domain.backup.TelegramConfirmedBackup
 import com.example.photx.core.domain.gallery.CloudOriginalResolution
+import com.example.photx.core.domain.gallery.CompleteFreeUpResult
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.GalleryReconcileSummary
 import com.example.photx.core.domain.gallery.GalleryRepository
@@ -125,6 +126,31 @@ class CloudViewerViewModelAndScreenTest {
                     byteCount = 4113L
                 )
             )
+
+        override suspend fun completeFreeUpAfterLocalDeletion(
+            id: String,
+            expectedLocalUri: String
+        ): CompleteFreeUpResult {
+            val current = itemsFlow.value
+            val target = current.firstOrNull { it.id == id }
+            return when {
+                target == null -> CompleteFreeUpResult.NOT_FOUND
+
+                target.localUri != expectedLocalUri || target.syncState != SyncState.SYNCED ->
+                    CompleteFreeUpResult.STALE_ITEM
+
+                else -> {
+                    itemsFlow.value = current.map { item ->
+                        if (item.id == id) {
+                            item.copy(localUri = null, syncState = SyncState.CLOUD_ONLY)
+                        } else {
+                            item
+                        }
+                    }
+                    CompleteFreeUpResult.TRANSITIONED
+                }
+            }
+        }
     }
 
     private class FakeBackupScheduler : BackupScheduler {
@@ -220,9 +246,14 @@ class CloudViewerViewModelAndScreenTest {
         syncedVm.requestFreeUpItem(syncedItem.id)
         val deleteReady = syncedVm.uiState.first { it.pendingDeleteUris.isNotEmpty() }
         assertEquals(listOf("content://media/external/images/media/11"), deleteReady.pendingDeleteUris)
+        assertTrue(!deleteReady.pendingDeleteLaunched)
+        syncedVm.markDeleteRequestLaunched()
+        assertTrue(syncedVm.uiState.value.pendingDeleteLaunched)
         syncedVm.onLocalDeletionResult(confirmed = true, currentItemId = syncedItem.id)
         val cleared = syncedVm.uiState.first { it.pendingDeleteUris.isEmpty() }
         assertEquals("Local copy removed; cloud-only backup preserved.", cleared.actionFeedbackMessage)
+        assertEquals(SyncState.CLOUD_ONLY, cleared.items.first().syncState)
+        assertEquals(null, cleared.items.first().localUri)
 
         var backedUp = false
         var freedUp = false
@@ -296,4 +327,52 @@ class CloudViewerViewModelAndScreenTest {
         composeRule.onNodeWithText("Retry").performClick()
         assertTrue(retried)
     }
+
+    @Test
+    fun `given pending delete state in SavedStateHandle_when recreated or cancelled_then restores and resets safely`() =
+        runTest {
+            val syncedItem = cloudItem(id = "synced-2").copy(
+                localUri = "content://media/external/images/media/22",
+                syncState = SyncState.SYNCED
+            )
+            val savedStateHandle = SavedStateHandle(mapOf(MediaViewerViewModel.ARG_MEDIA_ID to syncedItem.id))
+            val repo = FakeViewerRepository(syncedItem)
+            val scheduler = FakeBackupScheduler()
+            val vm1 = MediaViewerViewModel(
+                savedStateHandle = savedStateHandle,
+                galleryRepository = repo,
+                observeTimelineUseCase = ObserveGalleryTimelineUseCase(repo),
+                backupScheduler = scheduler,
+                refreshLocalMediaUseCase = RefreshLocalMediaUseCase(repo)
+            )
+            vm1.requestFreeUpItem(syncedItem.id)
+            vm1.uiState.first { it.pendingDeleteUris.isNotEmpty() }
+            vm1.markDeleteRequestLaunched()
+
+            // Recreate ViewModel with the same SavedStateHandle -> pending delete survives process death
+            val vm2 = MediaViewerViewModel(
+                savedStateHandle = savedStateHandle,
+                galleryRepository = repo,
+                observeTimelineUseCase = ObserveGalleryTimelineUseCase(repo),
+                backupScheduler = scheduler,
+                refreshLocalMediaUseCase = RefreshLocalMediaUseCase(repo)
+            )
+            val restoredState = vm2.uiState.first { it.pendingDeleteUris.isNotEmpty() }
+            assertEquals(listOf("content://media/external/images/media/22"), restoredState.pendingDeleteUris)
+            assertTrue(restoredState.pendingDeleteLaunched)
+
+            // User cancels -> stays SYNCED
+            vm2.onLocalDeletionResult(confirmed = false, currentItemId = syncedItem.id)
+            val cancelled = vm2.uiState.first { it.pendingDeleteUris.isEmpty() }
+            assertEquals(SyncState.SYNCED, cancelled.items.first().syncState)
+            assertEquals(null, cancelled.actionFeedbackMessage)
+
+            // Launch failure clears pending delete without flipping state
+            vm2.requestFreeUpItem(syncedItem.id)
+            vm2.uiState.first { it.pendingDeleteUris.isNotEmpty() }
+            vm2.onDeleteLaunchFailed("Failed to start")
+            val failedLaunch = vm2.uiState.first { it.pendingDeleteUris.isEmpty() }
+            assertEquals("Failed to start", failedLaunch.actionErrorMessage)
+            assertEquals(SyncState.SYNCED, failedLaunch.items.first().syncState)
+        }
 }

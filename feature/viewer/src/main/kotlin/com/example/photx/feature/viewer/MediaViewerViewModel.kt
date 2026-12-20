@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.photx.core.common.Outcome
 import com.example.photx.core.domain.backup.BackupScheduler
+import com.example.photx.core.domain.gallery.CompleteFreeUpResult
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.GalleryRepository
 import com.example.photx.core.domain.gallery.ObserveGalleryTimelineUseCase
@@ -55,7 +56,9 @@ public data class MediaViewerUiState(
     public val cloudOriginalStates: Map<String, CloudOriginalUiState> = emptyMap(),
     public val restoreStates: Map<String, CloudRestoreUiState> = emptyMap(),
     public val isVerifyingFreeUp: Boolean = false,
+    public val pendingDeleteItemId: String = "",
     public val pendingDeleteUris: List<String> = emptyList(),
+    public val pendingDeleteLaunched: Boolean = false,
     public val actionFeedbackMessage: String? = null,
     public val actionErrorMessage: String? = null
 )
@@ -65,7 +68,7 @@ public data class MediaViewerUiState(
  */
 @HiltViewModel
 public class MediaViewerViewModel @Inject constructor(
-    savedStateHandle: SavedStateHandle,
+    private val savedStateHandle: SavedStateHandle,
     private val galleryRepository: GalleryRepository,
     observeTimelineUseCase: ObserveGalleryTimelineUseCase,
     private val backupScheduler: BackupScheduler,
@@ -76,7 +79,13 @@ public class MediaViewerViewModel @Inject constructor(
     private val resolvedInitial = MutableStateFlow(false)
     private val cloudOriginalStates = MutableStateFlow<Map<String, CloudOriginalUiState>>(emptyMap())
     private val restoreStates = MutableStateFlow<Map<String, CloudRestoreUiState>>(emptyMap())
-    private val actionState = MutableStateFlow(ViewerActionMutableState())
+    private val actionState = MutableStateFlow(
+        ViewerActionMutableState(
+            pendingDeleteItemId = savedStateHandle.get<String>(KEY_PENDING_DELETE_ITEM_ID).orEmpty(),
+            pendingDeleteUris = savedStateHandle.get<ArrayList<String>>(KEY_PENDING_DELETE_URIS)?.toList().orEmpty(),
+            pendingDeleteLaunched = savedStateHandle.get<Boolean>(KEY_PENDING_DELETE_LAUNCHED) == true
+        )
+    )
 
     init {
         if (initialItemId.isNotBlank()) {
@@ -109,7 +118,9 @@ public class MediaViewerViewModel @Inject constructor(
             cloudOriginalStates = originals,
             restoreStates = restores,
             isVerifyingFreeUp = actions.isVerifyingFreeUp,
+            pendingDeleteItemId = actions.pendingDeleteItemId,
             pendingDeleteUris = actions.pendingDeleteUris,
+            pendingDeleteLaunched = actions.pendingDeleteLaunched,
             actionFeedbackMessage = actions.feedbackMessage,
             actionErrorMessage = actions.errorMessage
         )
@@ -227,8 +238,17 @@ public class MediaViewerViewModel @Inject constructor(
                 return@launch
             }
             when (val verified = galleryRepository.verifyRemoteBackupForDeletion(itemId)) {
-                is Outcome.Success -> actionState.update {
-                    it.copy(isVerifyingFreeUp = false, pendingDeleteUris = listOf(uri), errorMessage = null)
+                is Outcome.Success -> {
+                    savePendingDelete(itemId = itemId, uris = listOf(uri), launched = false)
+                    actionState.update {
+                        it.copy(
+                            isVerifyingFreeUp = false,
+                            pendingDeleteItemId = itemId,
+                            pendingDeleteUris = listOf(uri),
+                            pendingDeleteLaunched = false,
+                            errorMessage = null
+                        )
+                    }
                 }
 
                 is Outcome.Failure -> actionState.update {
@@ -238,19 +258,80 @@ public class MediaViewerViewModel @Inject constructor(
         }
     }
 
-    public fun onLocalDeletionResult(confirmed: Boolean, currentItemId: String) {
+    public fun markDeleteRequestLaunched() {
+        savedStateHandle[KEY_PENDING_DELETE_LAUNCHED] = true
+        actionState.update { it.copy(pendingDeleteLaunched = true) }
+    }
+
+    public fun onDeleteLaunchFailed(message: String) {
+        clearPendingDeleteSavedState()
         actionState.update {
             it.copy(
+                pendingDeleteItemId = "",
                 pendingDeleteUris = emptyList(),
-                feedbackMessage = if (confirmed) "Local copy removed; cloud-only backup preserved." else null
+                pendingDeleteLaunched = false,
+                feedbackMessage = null,
+                errorMessage = message
             )
         }
-        if (confirmed) {
-            viewModelScope.launch {
-                refreshLocalMediaUseCase()
-                fallbackItem.value = galleryRepository.getMediaById(currentItemId)
+    }
+
+    public fun onLocalDeletionResult(confirmed: Boolean, currentItemId: String = "") {
+        val currentAction = actionState.value
+        val targetItemId = currentAction.pendingDeleteItemId.ifBlank { currentItemId }
+        val targetUri = currentAction.pendingDeleteUris.firstOrNull().orEmpty()
+        clearPendingDeleteSavedState()
+        actionState.update {
+            it.copy(
+                pendingDeleteItemId = "",
+                pendingDeleteUris = emptyList(),
+                pendingDeleteLaunched = false,
+                feedbackMessage = null,
+                errorMessage = null
+            )
+        }
+        if (!confirmed || targetItemId.isBlank()) return
+        viewModelScope.launch {
+            val resolvedUri = targetUri.ifBlank { galleryRepository.getMediaById(targetItemId)?.localUri.orEmpty() }
+            if (resolvedUri.isBlank()) {
+                actionState.update { it.copy(errorMessage = "Local URI unavailable after deletion.") }
+                return@launch
+            }
+            when (galleryRepository.completeFreeUpAfterLocalDeletion(targetItemId, resolvedUri)) {
+                CompleteFreeUpResult.TRANSITIONED -> {
+                    fallbackItem.value = galleryRepository.getMediaById(targetItemId)
+                    actionState.update {
+                        it.copy(feedbackMessage = "Local copy removed; cloud-only backup preserved.")
+                    }
+                    refreshLocalMediaUseCase()
+                }
+
+                CompleteFreeUpResult.STILL_EXISTS -> actionState.update {
+                    it.copy(errorMessage = "Local copy is still present on device.")
+                }
+
+                CompleteFreeUpResult.ACCESS_RESTRICTED -> actionState.update {
+                    it.copy(errorMessage = "Unable to verify local file removal.")
+                }
+
+                CompleteFreeUpResult.STALE_ITEM,
+                CompleteFreeUpResult.NOT_FOUND -> actionState.update {
+                    it.copy(errorMessage = "Media state changed; local copy kept.")
+                }
             }
         }
+    }
+
+    private fun savePendingDelete(itemId: String, uris: List<String>, launched: Boolean) {
+        savedStateHandle[KEY_PENDING_DELETE_ITEM_ID] = itemId
+        savedStateHandle[KEY_PENDING_DELETE_URIS] = ArrayList(uris)
+        savedStateHandle[KEY_PENDING_DELETE_LAUNCHED] = launched
+    }
+
+    private fun clearPendingDeleteSavedState() {
+        savedStateHandle.remove<String>(KEY_PENDING_DELETE_ITEM_ID)
+        savedStateHandle.remove<ArrayList<String>>(KEY_PENDING_DELETE_URIS)
+        savedStateHandle.remove<Boolean>(KEY_PENDING_DELETE_LAUNCHED)
     }
 
     public fun clearActionMessages() {
@@ -259,12 +340,17 @@ public class MediaViewerViewModel @Inject constructor(
 
     private data class ViewerActionMutableState(
         val isVerifyingFreeUp: Boolean = false,
+        val pendingDeleteItemId: String = "",
         val pendingDeleteUris: List<String> = emptyList(),
+        val pendingDeleteLaunched: Boolean = false,
         val feedbackMessage: String? = null,
         val errorMessage: String? = null
     )
 
     public companion object {
         public const val ARG_MEDIA_ID: String = "mediaId"
+        private const val KEY_PENDING_DELETE_ITEM_ID: String = "pending_delete_item_id"
+        private const val KEY_PENDING_DELETE_URIS: String = "pending_delete_uris"
+        private const val KEY_PENDING_DELETE_LAUNCHED: String = "pending_delete_launched"
     }
 }

@@ -8,11 +8,14 @@ import com.example.photx.core.domain.backup.PhotxBackupMetadataCodec
 import com.example.photx.core.domain.backup.TelegramBackupUploadRequest
 import com.example.photx.core.domain.backup.TelegramReconciliationResult
 import com.example.photx.core.domain.backup.TelegramUploadResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -196,6 +199,11 @@ class TdlibBackupGatewayTest {
         var searchPages: List<TdlibSearchPage> = emptyList()
         val downloadedFileIds = mutableListOf<Int>()
         var downloadSourcePath: String? = null
+        var directMessageResult: Outcome<TdlibCandidateDocument, AppError> =
+            Outcome.Failure(AppError.Io("Missing message"))
+        var directMessageDelayMs: Long = 0L
+        var deleteFileResult: Outcome<Boolean, AppError> = Outcome.Success(false)
+        val deletedMessageTargets = mutableListOf<Pair<Long, Long>>()
 
         fun emitUpdate(update: TdlibSendUpdate) {
             updatesFlow.tryEmit(update)
@@ -240,6 +248,21 @@ class TdlibBackupGatewayTest {
             val path = downloadSourcePath
             return if (path != null) Outcome.Success(path) else Outcome.Failure(AppError.Io("Missing file"))
         }
+
+        override suspend fun getMessageDocument(
+            chatId: Long,
+            messageId: Long
+        ): Outcome<TdlibCandidateDocument, AppError> {
+            if (directMessageDelayMs > 0L) {
+                delay(directMessageDelayMs)
+            }
+            return directMessageResult
+        }
+
+        override suspend fun deleteTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> {
+            deletedMessageTargets.add(chatId to messageId)
+            return deleteFileResult
+        }
     }
 
     @Test
@@ -273,4 +296,65 @@ class TdlibBackupGatewayTest {
         assertEquals(listOf(701), transport.downloadedFileIds)
         assertTrue(thumbDest.isFile && thumbDest.length() == 3L)
     }
+
+    @Test
+    fun `given direct message verification_when matched mismatched timed out or cancelled_then behaves safely`() =
+        runTest {
+            val transport = FakeTdlibBackupTransport(userId = 42L, savedChatId = 42L)
+            val metadata = PhotxBackupMetadata(sha256 = sha, correlationToken = token)
+            val validCaption = (PhotxBackupMetadataCodec.encode(metadata) as Outcome.Success).value
+            val validDoc = TdlibCandidateDocument(42L, 500L, 42L, 700, 701, "backed.jpg", 2048L, validCaption, false)
+            val gateway = TdlibBackupGateway(transport, dispatchers, verifyTimeoutMs = 50L)
+
+            // 1. Exact match -> Matched
+            transport.directMessageResult = Outcome.Success(validDoc)
+            val matched = gateway.verifyBackedUpMessage(42L, 500L, token, sha, "backed.jpg", 2048L)
+            assertTrue(matched is TelegramReconciliationResult.Matched)
+            assertEquals(700, (matched as TelegramReconciliationResult.Matched).backup.telegramFileId)
+
+            // 2. Wrong chatId -> Failed (non-retryable)
+            val wrongChat = gateway.verifyBackedUpMessage(99L, 500L, token, sha, "backed.jpg", 2048L)
+            assertTrue(wrongChat is TelegramReconciliationResult.Failed)
+            assertTrue(!(wrongChat as TelegramReconciliationResult.Failed).retryable)
+
+            // 3. Wrong senderUserId -> NotFound
+            transport.directMessageResult = Outcome.Success(validDoc.copy(senderUserId = 999L))
+            val wrongSender = gateway.verifyBackedUpMessage(42L, 500L, token, sha, "backed.jpg", 2048L)
+            assertTrue(wrongSender is TelegramReconciliationResult.NotFound)
+
+            // 4. Wrong metadata / SHA / size -> NotFound
+            transport.directMessageResult = Outcome.Success(validDoc.copy(byteCount = 1024L))
+            val wrongSize = gateway.verifyBackedUpMessage(42L, 500L, token, sha, "backed.jpg", 2048L)
+            assertTrue(wrongSize is TelegramReconciliationResult.NotFound)
+
+            // 5. Missing message -> Failed (Io error)
+            transport.directMessageResult = Outcome.Failure(AppError.Io("Message deleted"))
+            val missing = gateway.verifyBackedUpMessage(42L, 500L, token, sha, "backed.jpg", 2048L)
+            assertTrue(missing is TelegramReconciliationResult.Failed)
+
+            // 6. Non-responding transport -> local verify timeout -> retryable Failed
+            transport.directMessageDelayMs = 500L
+            transport.directMessageResult = Outcome.Success(validDoc)
+            val timedOut = gateway.verifyBackedUpMessage(42L, 500L, token, sha, "backed.jpg", 2048L)
+            assertTrue(timedOut is TelegramReconciliationResult.Failed)
+            assertTrue((timedOut as TelegramReconciliationResult.Failed).retryable)
+
+            // 7. Parent coroutine cancellation propagates rather than being swallowed
+            var caughtCancellation = false
+            try {
+                withTimeout(15L) {
+                    gateway.verifyBackedUpMessage(42L, 500L, token, sha, "backed.jpg", 2048L)
+                }
+            } catch (_: CancellationException) {
+                caughtCancellation = true
+            }
+            assertTrue(caughtCancellation)
+
+            // 8. Cache eviction delegates safely
+            transport.directMessageDelayMs = 0L
+            transport.deleteFileResult = Outcome.Success(true)
+            val evicted = gateway.evictCachedTelegramFileIfSafe(42L, 500L)
+            assertEquals(Outcome.Success(true), evicted)
+            assertEquals(listOf(42L to 500L), transport.deletedMessageTargets)
+        }
 }

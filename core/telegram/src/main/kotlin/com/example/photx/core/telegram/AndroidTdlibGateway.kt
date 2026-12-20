@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.drinkless.tdlib.Client
 import org.drinkless.tdlib.TdApi
 
@@ -244,7 +245,7 @@ internal class AndroidTdlibGateway :
 
     override suspend fun downloadTelegramFile(fileId: Int): Outcome<String, AppError> {
         val request = TdApi.DownloadFile(fileId, THUMBNAIL_DOWNLOAD_PRIORITY, 0L, 0L, true)
-        return sendQuery<TdApi.File, String>(request) { file ->
+        return sendQuery<TdApi.File, String>(request, timeoutMs = null) { file ->
             val localPath = file.local?.path
             if (file.local?.isDownloadingCompleted == true && !localPath.isNullOrBlank()) {
                 Outcome.Success(localPath)
@@ -400,32 +401,69 @@ internal class AndroidTdlibGateway :
         }
     }
 
+    override suspend fun deleteTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> {
+        val docFile = sendQuery<TdApi.Message, TdApi.File?>(TdApi.GetMessage(chatId, messageId)) { msg ->
+            val doc = (msg.content as? TdApi.MessageDocument)?.document
+            Outcome.Success(doc?.document)
+        }
+        return when (docFile) {
+            is Outcome.Failure -> docFile
+
+            is Outcome.Success -> {
+                val file = docFile.value
+                val local = file?.local
+                if (local?.canBeDeleted == true && !local.isDownloadingActive) {
+                    when (val deleted = sendExpectingOk(TdApi.DeleteFile(file.id))) {
+                        is Outcome.Failure -> deleted
+                        is Outcome.Success -> Outcome.Success(true)
+                    }
+                } else {
+                    Outcome.Success(false)
+                }
+            }
+        }
+    }
+
     private suspend fun sendExpectingOk(query: TdApi.Function<TdApi.Ok>): Outcome<Unit, AppError> =
         sendQuery<TdApi.Ok, Unit>(query) { Outcome.Success(Unit) }
 
     private suspend inline fun <reified T : TdApi.Object, R> sendQuery(
         query: TdApi.Function<*>,
+        timeoutMs: Long? = TDLIB_QUERY_TIMEOUT_MS,
         crossinline transform: (T) -> Outcome<R, AppError>
     ): Outcome<R, AppError> {
         val client = synchronized(clientLock) { activeClient }
             ?: return Outcome.Failure(AppError.Unexpected("TDLib client is not initialized."))
 
-        return suspendCancellableCoroutine { continuation ->
-            client.send(query) { result ->
-                if (!continuation.isActive) return@send
-                val mapped: Outcome<R, AppError> = when (result) {
-                    is T -> transform(result)
+        val dispatch: suspend () -> Outcome<R, AppError> = {
+            suspendCancellableCoroutine { continuation ->
+                client.send(query) { result ->
+                    if (!continuation.isActive) return@send
+                    val mapped: Outcome<R, AppError> = when (result) {
+                        is T -> transform(result)
 
-                    is TdApi.Error -> Outcome.Failure(
-                        TdlibAuthStateMapper.mapTdError(result.code, result.message.orEmpty())
-                    )
+                        is TdApi.Error -> Outcome.Failure(
+                            TdlibAuthStateMapper.mapTdError(result.code, result.message.orEmpty())
+                        )
 
-                    else -> Outcome.Failure(
-                        AppError.Unexpected("Unexpected TDLib response type for ${query.javaClass.simpleName}.")
-                    )
+                        else -> Outcome.Failure(
+                            AppError.Unexpected("Unexpected TDLib response type for ${query.javaClass.simpleName}.")
+                        )
+                    }
+                    continuation.resume(mapped)
                 }
-                continuation.resume(mapped)
             }
+        }
+        return if (timeoutMs != null) {
+            withTimeoutOrNull(timeoutMs) { dispatch() }
+                ?: Outcome.Failure(
+                    AppError.Network(
+                        message = "TDLib ${query.javaClass.simpleName} timed out.",
+                        isRetryable = true
+                    )
+                )
+        } else {
+            dispatch()
         }
     }
 
@@ -436,5 +474,6 @@ internal class AndroidTdlibGateway :
         const val THUMBNAIL_DOWNLOAD_PRIORITY = 16
         const val ORIGINAL_DOWNLOAD_PRIORITY = 24
         const val JPEG_THUMB_QUALITY = 85
+        const val TDLIB_QUERY_TIMEOUT_MS = 20_000L
     }
 }

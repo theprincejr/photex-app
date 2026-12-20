@@ -28,6 +28,7 @@ import com.example.photx.core.domain.gallery.ActiveUploadSnapshot
 import com.example.photx.core.domain.gallery.BackupStatusCounts
 import com.example.photx.core.domain.gallery.CloudDiscoverySummary
 import com.example.photx.core.domain.gallery.CloudOriginalResolution
+import com.example.photx.core.domain.gallery.CompleteFreeUpResult
 import com.example.photx.core.domain.gallery.DeviceFolderSummary
 import com.example.photx.core.domain.gallery.FolderToggleResult
 import com.example.photx.core.domain.gallery.FreeUpSpaceSummary
@@ -890,6 +891,11 @@ internal class DefaultGalleryRepository(
             when (val mutation = mediaDao.markRestoredToDevice(id = item.id, localUri = restoredUri)) {
                 is MediaStateMutationResult.Applied -> {
                     pendingRestoreDao?.deleteByMediaId(item.id)
+                    val chatId = item.telegramChatId ?: 0L
+                    val messageId = item.telegramMessageId ?: 0L
+                    if (chatId != 0L && messageId > 0L) {
+                        telegramBackupGateway?.evictCachedTelegramFileIfSafe(chatId, messageId)
+                    }
                     Outcome.Success(
                         RestoreToDeviceResult(
                             itemId = item.id,
@@ -952,7 +958,9 @@ internal class DefaultGalleryRepository(
             val gateway = telegramBackupGateway
                 ?: return@withContext Outcome.Failure(AppError.Unexpected("Telegram backup gateway is unavailable."))
             when (
-                val recon = gateway.findBackupByCorrelationToken(
+                val recon = gateway.verifyBackedUpMessage(
+                    chatId = readyTuple.chatId,
+                    messageId = readyTuple.messageId,
                     correlationToken = readyTuple.correlationToken,
                     expectedSha256 = readyTuple.sha256,
                     expectedFileName = item.fileName,
@@ -981,6 +989,39 @@ internal class DefaultGalleryRepository(
                     )
 
                 is TelegramReconciliationResult.Failed -> Outcome.Failure(recon.error)
+            }
+        }
+
+    @Suppress("ReturnCount")
+    override suspend fun completeFreeUpAfterLocalDeletion(id: String, expectedLocalUri: String): CompleteFreeUpResult =
+        withContext(dispatcherProvider.io) {
+            val item = mediaDao.getById(id) ?: return@withContext CompleteFreeUpResult.NOT_FOUND
+            val chatId = item.telegramChatId
+            val messageId = item.telegramMessageId
+            val validSource = item.syncState == SyncState.SYNCED &&
+                item.localUri == expectedLocalUri &&
+                chatId != null && chatId != 0L &&
+                messageId != null && messageId > 0L &&
+                !item.sha256.isNullOrBlank()
+            if (!validSource) return@withContext CompleteFreeUpResult.STALE_ITEM
+
+            when (mediaServices.uriExistenceProbe.checkExists(expectedLocalUri)) {
+                MediaUriStatus.EXISTS -> return@withContext CompleteFreeUpResult.STILL_EXISTS
+                MediaUriStatus.ACCESS_RESTRICTED -> return@withContext CompleteFreeUpResult.ACCESS_RESTRICTED
+                MediaUriStatus.CONFIRMED_MISSING -> Unit
+            }
+            val mutation = syncStateDao.markCloudOnlyIfMatches(
+                id = id,
+                expectedLocalUri = expectedLocalUri,
+                expectedChatId = chatId!!,
+                expectedMessageId = messageId!!,
+                expectedAccountUserId = item.telegramAccountUserId
+            )
+            if (mutation is MediaStateMutationResult.Applied) {
+                telegramBackupGateway?.evictCachedTelegramFileIfSafe(chatId, messageId)
+                CompleteFreeUpResult.TRANSITIONED
+            } else {
+                CompleteFreeUpResult.STALE_ITEM
             }
         }
 

@@ -3,6 +3,9 @@
 package com.example.photx.feature.viewer
 
 import android.app.Activity
+import android.app.RecoverableSecurityException
+import android.content.Context
+import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -116,20 +119,41 @@ public fun MediaViewerRoute(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    var activeItemId by remember { mutableStateOf("") }
+    var pendingApi29RetryUri by remember { mutableStateOf<String?>(null) }
     val deleteLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.onLocalDeletionResult(result.resultCode == Activity.RESULT_OK, activeItemId)
+        val api29Uri = pendingApi29RetryUri
+        pendingApi29RetryUri = null
+        if (api29Uri != null) {
+            handleApi29ConsentResult(
+                context = context,
+                confirmed = result.resultCode == Activity.RESULT_OK,
+                uriString = api29Uri,
+                onResult = viewModel::onLocalDeletionResult,
+                onFailed = viewModel::onDeleteLaunchFailed
+            )
+        } else {
+            viewModel.onLocalDeletionResult(result.resultCode == Activity.RESULT_OK)
+        }
     }
-    LaunchedEffect(uiState.pendingDeleteUris) {
+    LaunchedEffect(uiState.pendingDeleteUris, uiState.pendingDeleteLaunched) {
         val uris = uiState.pendingDeleteUris
-        if (uris.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val intentSender = MediaStore.createDeleteRequest(
-                context.contentResolver,
-                uris.map(Uri::parse)
-            ).intentSender
-            deleteLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+        if (uris.isNotEmpty() && !uiState.pendingDeleteLaunched) {
+            viewModel.markDeleteRequestLaunched()
+            launchPlatformDeleteRequest(
+                context = context,
+                uris = uris,
+                onLaunchIntentSender = { sender ->
+                    deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                },
+                onApi29Recoverable = { uriStr, sender ->
+                    pendingApi29RetryUri = uriStr
+                    deleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                },
+                onDirectDeleted = { deleted -> viewModel.onLocalDeletionResult(deleted) },
+                onFailed = viewModel::onDeleteLaunchFailed
+            )
         }
     }
 
@@ -141,12 +165,73 @@ public fun MediaViewerRoute(
         onRetryCloudOriginal = { id -> viewModel.ensureCloudOriginalLoaded(id, forceRetry = true) },
         onRestoreToDevice = viewModel::restoreToDevice,
         onBackupItem = viewModel::backupItem,
-        onFreeUpItem = { id ->
-            activeItemId = id
-            viewModel.requestFreeUpItem(id)
-        },
+        onFreeUpItem = viewModel::requestFreeUpItem,
         modifier = modifier
     )
+}
+
+private fun launchPlatformDeleteRequest(
+    context: Context,
+    uris: List<String>,
+    onLaunchIntentSender: (IntentSender) -> Unit,
+    onApi29Recoverable: (String, IntentSender) -> Unit,
+    onDirectDeleted: (Boolean) -> Unit,
+    onFailed: (String) -> Unit
+) {
+    try {
+        when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                val intentSender = MediaStore.createDeleteRequest(
+                    context.contentResolver,
+                    uris.map(Uri::parse)
+                ).intentSender
+                onLaunchIntentSender(intentSender)
+            }
+
+            Build.VERSION.SDK_INT == Build.VERSION_CODES.Q -> {
+                val uriStr = uris.first()
+                try {
+                    val deleted = context.contentResolver.delete(Uri.parse(uriStr), null, null)
+                    onDirectDeleted(deleted > 0)
+                } catch (rse: RecoverableSecurityException) {
+                    onApi29Recoverable(uriStr, rse.userAction.actionIntent.intentSender)
+                }
+            }
+
+            else -> {
+                val uriStr = uris.first()
+                val deleted = context.contentResolver.delete(Uri.parse(uriStr), null, null)
+                onDirectDeleted(deleted > 0)
+            }
+        }
+    } catch (error: SecurityException) {
+        onFailed(error.message ?: "Permission denied removing local copy.")
+    } catch (error: IllegalArgumentException) {
+        onFailed(error.message ?: "Invalid local media URI.")
+    } catch (error: IntentSender.SendIntentException) {
+        onFailed(error.message ?: "Unable to launch system delete dialog.")
+    }
+}
+
+private fun handleApi29ConsentResult(
+    context: Context,
+    confirmed: Boolean,
+    uriString: String,
+    onResult: (Boolean) -> Unit,
+    onFailed: (String) -> Unit
+) {
+    if (!confirmed) {
+        onResult(false)
+        return
+    }
+    try {
+        val deleted = context.contentResolver.delete(Uri.parse(uriString), null, null)
+        onResult(deleted > 0)
+    } catch (error: SecurityException) {
+        onFailed(error.message ?: "Permission denied after consent.")
+    } catch (error: IllegalArgumentException) {
+        onFailed(error.message ?: "Invalid local media URI.")
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

@@ -108,4 +108,7 @@ internal interface TdlibBackupTransport {
         fileId: Int,
         onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit
     ): Outcome<String, AppError> = downloadTelegramFile(fileId)
+
+    suspend fun deleteTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> =
+        Outcome.Success(false)
 }

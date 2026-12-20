@@ -185,6 +185,32 @@ public interface TelegramBackupGateway {
         expectedByteCount = expectedByteCount
     )
 
+    /**
+     * Directly verifies a known Saved Messages backup by `(chatId, messageId)` without scanning
+     * chat history. Defaults to [findBackupByCorrelationToken] for legacy test fakes.
+     */
+    @Suppress("LongParameterList")
+    public suspend fun verifyBackedUpMessage(
+        chatId: Long,
+        messageId: Long,
+        correlationToken: String,
+        expectedSha256: String,
+        expectedFileName: String? = null,
+        expectedByteCount: Long? = null
+    ): TelegramReconciliationResult = findBackupByCorrelationToken(
+        correlationToken = correlationToken,
+        expectedSha256 = expectedSha256,
+        expectedFileName = expectedFileName,
+        expectedByteCount = expectedByteCount
+    )
+
+    /**
+     * Conditionally evicts TDLib's cached original file for `(chatId, messageId)` only when
+     * TDLib reports `canBeDeleted && !isDownloadingActive`. Returns `true` if deleted.
+     */
+    public suspend fun evictCachedTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> =
+        Outcome.Success(false)
+
     public suspend fun resolveRecoveryAccountContext(): Outcome<Pair<Long, Long>, AppError> = Outcome.Success(0L to 0L)
 
     public suspend fun discoverBackedUpDocuments(

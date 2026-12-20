@@ -28,6 +28,17 @@ public data class RestoreToDeviceResult(
 )
 
 /**
+ * Typed outcome of verifying local disappearance and transitioning a freed-up item to `CLOUD_ONLY`.
+ */
+public enum class CompleteFreeUpResult {
+    TRANSITIONED,
+    STILL_EXISTS,
+    ACCESS_RESTRICTED,
+    NOT_FOUND,
+    STALE_ITEM
+}
+
+/**
  * Summary returned after discovering `#photx v1` backups from Telegram Saved Messages.
  */
 public data class CloudDiscoverySummary(
@@ -168,6 +179,13 @@ public interface GalleryRepository {
     /** Verifies local Room backup metadata AND live Telegram Saved Messages copy before user deletion. */
     public suspend fun verifyRemoteBackupForDeletion(id: String): Outcome<TelegramConfirmedBackup, AppError> =
         Outcome.Failure(AppError.Io("Remote backup verification unavailable."))
+
+    /**
+     * Confirms [expectedLocalUri] is absent (`CONFIRMED_MISSING`) and conditionally transitions
+     * the matching `SYNCED` record to `CLOUD_ONLY` without altering unrelated or modified rows.
+     */
+    public suspend fun completeFreeUpAfterLocalDeletion(id: String, expectedLocalUri: String): CompleteFreeUpResult =
+        CompleteFreeUpResult.STALE_ITEM
 
     /**
      * Verifies all `SYNCED` local items against Telegram Saved Messages and returns their local URIs

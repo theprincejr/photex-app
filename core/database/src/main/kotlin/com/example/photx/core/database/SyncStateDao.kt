@@ -219,6 +219,21 @@ public abstract class SyncStateDao {
         nextState: SyncState
     ): Int
 
+    @Query(
+        "UPDATE media_items SET sync_state = 'CLOUD_ONLY', local_uri = NULL " +
+            "WHERE id = :id AND sync_state = 'SYNCED' AND local_uri = :expectedLocalUri " +
+            "AND telegram_chat_id = :expectedChatId AND telegram_message_id = :expectedMessageId " +
+            "AND ((:expectedAccountUserId IS NULL AND telegram_account_user_id IS NULL) " +
+            "OR telegram_account_user_id = :expectedAccountUserId)"
+    )
+    protected abstract suspend fun compareAndSwapCloudOnlyIfMatches(
+        id: String,
+        expectedLocalUri: String,
+        expectedChatId: Long,
+        expectedMessageId: Long,
+        expectedAccountUserId: Long?
+    ): Int
+
     /**
      * Atomically validates and applies a [SyncState] transition through [SyncStateTransitionValidator].
      *
@@ -389,6 +404,38 @@ public abstract class SyncStateDao {
             )
         }
     )
+
+    @Transaction
+    public open suspend fun markCloudOnlyIfMatches(
+        id: String,
+        expectedLocalUri: String,
+        expectedChatId: Long,
+        expectedMessageId: Long,
+        expectedAccountUserId: Long?
+    ): MediaStateMutationResult {
+        val current = getSyncSnapshot(id) ?: return MediaStateMutationResult.NotFound(id)
+        val validation = SyncStateTransitionValidator.validate(from = current.syncState, to = SyncState.CLOUD_ONLY)
+        return if (validation is SyncStateTransitionResult.Rejected) {
+            MediaStateMutationResult.RejectedTransition(validation)
+        } else {
+            val rows = compareAndSwapCloudOnlyIfMatches(
+                id = id,
+                expectedLocalUri = expectedLocalUri,
+                expectedChatId = expectedChatId,
+                expectedMessageId = expectedMessageId,
+                expectedAccountUserId = expectedAccountUserId
+            )
+            if (rows == 1) {
+                MediaStateMutationResult.Applied(from = current.syncState, to = SyncState.CLOUD_ONLY)
+            } else {
+                MediaStateMutationResult.StaleOrConcurrentModification(
+                    itemId = id,
+                    expectedState = SyncState.SYNCED,
+                    actualState = getSyncSnapshot(id)?.syncState
+                )
+            }
+        }
+    }
 
     /**
      * Persists [correlationToken] and marks `upload_attempt_uncertain = 1` before calling TDLib
