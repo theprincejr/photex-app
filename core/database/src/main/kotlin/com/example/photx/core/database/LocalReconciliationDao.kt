@@ -23,7 +23,8 @@ public data class LocalTrackedSnapshot(
     val durationMs: Long,
     val takenAt: Long,
     val syncState: SyncState,
-    val folderId: String? = null
+    val folderId: String? = null,
+    val dateModifiedEpochMs: Long = 0L
 )
 
 /**
@@ -45,7 +46,8 @@ public abstract class LocalReconciliationDao {
         "SELECT id, local_uri AS localUri, local_thumb_path AS localThumbPath, " +
             "media_type AS mediaType, file_name AS fileName, mime_type AS mimeType, " +
             "size_bytes AS sizeBytes, width, height, duration_ms AS durationMs, " +
-            "taken_at AS takenAt, sync_state AS syncState, folder_id AS folderId " +
+            "taken_at AS takenAt, sync_state AS syncState, folder_id AS folderId, " +
+            "date_modified_ms AS dateModifiedEpochMs " +
             "FROM media_items WHERE local_uri IS NOT NULL"
     )
     public abstract suspend fun getLocalTrackedSnapshots(): List<LocalTrackedSnapshot>

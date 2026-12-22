@@ -11,6 +11,7 @@ import com.example.photx.core.database.UploadReconciliationDao
 import com.example.photx.core.database.UploadReconciliationEntity
 import com.example.photx.core.domain.backup.BackupPreferencesRepository
 import com.example.photx.core.domain.backup.PhotxBackupMetadata
+import com.example.photx.core.domain.backup.PhotxMediaDetails
 import com.example.photx.core.domain.backup.TelegramBackupGateway
 import com.example.photx.core.domain.backup.TelegramBackupUploadRequest
 import com.example.photx.core.domain.backup.TelegramReconciliationResult
@@ -390,11 +391,22 @@ internal class SequentialBackupEngine(
     ): BackupDrainOutcome {
         val uploadThumbPath = uploadFileStager.prepareUploadThumbnail(item.id, item.localThumbPath)
         val request = TelegramBackupUploadRequest(
-            stagedFilePath = stagedFilePath,
+            stagedFilePath = uploadFileStager.nameStagedFileForUpload(item.id, stagedFilePath, item.fileName),
             fileName = item.fileName,
             mimeType = item.mimeType,
             expectedByteCount = byteCount,
-            metadata = PhotxBackupMetadata(sha256 = sha256, correlationToken = correlationToken),
+            metadata = PhotxBackupMetadata(
+                sha256 = sha256,
+                correlationToken = correlationToken,
+                details = PhotxMediaDetails(
+                    fileName = item.fileName,
+                    mimeType = item.mimeType,
+                    takenAtEpochMs = item.takenAt,
+                    width = item.width,
+                    height = item.height,
+                    durationMs = item.durationMs
+                )
+            ),
             thumbnailFilePath = uploadThumbPath
         )
         val uploadResult = telegramBackupGateway.sendStagedDocument(request)

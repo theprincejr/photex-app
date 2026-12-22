@@ -12,6 +12,7 @@ import com.example.photx.core.database.PhotxDatabase
 import com.example.photx.core.database.TelegramBackupRef
 import com.example.photx.core.database.di.PhotxMediaDaos
 import com.example.photx.core.domain.backup.PhotxBackupMetadata
+import com.example.photx.core.domain.backup.PhotxMediaDetails
 import com.example.photx.core.domain.backup.TelegramBackupGateway
 import com.example.photx.core.domain.backup.TelegramBackupUploadRequest
 import com.example.photx.core.domain.backup.TelegramConfirmedBackup
@@ -30,6 +31,8 @@ import com.example.photx.core.media.MediaStoreScanner
 import com.example.photx.core.media.MediaUriExistenceProbe
 import com.example.photx.core.media.MediaUriStatus
 import com.example.photx.core.media.ScannedMediaItem
+import com.example.photx.core.media.StagedUploadFile
+import com.example.photx.core.media.UploadFileStager
 import com.example.photx.core.media.di.PhotxMediaServices
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
@@ -62,6 +65,8 @@ class CloudOnlyAndThumbnailTest {
     private lateinit var repo: DefaultGalleryRepository
     private val scannedItems = mutableListOf<ScannedMediaItem>()
     private val missingUris = mutableSetOf<String>()
+    private val localHashes = mutableMapOf<String, String>()
+    private var hashCalls = 0
 
     private val dispatchers = object : DispatcherProvider {
         override val io: CoroutineDispatcher = Dispatchers.Unconfined
@@ -122,6 +127,27 @@ class CloudOnlyAndThumbnailTest {
             dispatcherProvider = dispatchers,
             telegramBackupGateway = gateway,
             thumbnailCacheDir = thumbDir,
+            uploadFileStager = object : UploadFileStager {
+                override suspend fun stageAndHash(
+                    itemId: String,
+                    sourceUri: String,
+                    expectedSizeBytes: Long
+                ): Outcome<StagedUploadFile, AppError> = Outcome.Failure(AppError.Io("Unused"))
+
+                override suspend fun computeSha256(sourceUri: String): Outcome<String, AppError> {
+                    hashCalls += 1
+                    return localHashes[sourceUri]?.let { Outcome.Success(it) }
+                        ?: Outcome.Failure(AppError.Io("Unreadable"))
+                }
+
+                override suspend fun deleteStagedFile(itemId: String): Boolean = true
+
+                override suspend fun sweepOrphanedStagingFiles(
+                    activeMediaIds: Set<String>,
+                    staleAgeMs: Long,
+                    nowMs: Long
+                ): Int = 0
+            },
             recoveryRepository = CloudRecoveryEngine(
                 mediaDao = db.mediaDao(),
                 recoverySessionDao = db.recoverySessionDao(),
@@ -158,6 +184,7 @@ class CloudOnlyAndThumbnailTest {
             assertTrue(repo.refreshLocalMedia(MediaScanScope()) is Outcome.Success)
             val id = db.mediaDao().findByLocalUri(uri)!!.id
             val sha = "a".repeat(64)
+            localHashes[uri] = sha
             db.syncStateDao().transitionSyncState(id, SyncState.QUEUED)
             db.syncStateDao().transitionSyncState(id, SyncState.UPLOADING)
             db.syncStateDao().beginUncertainUpload(id, "corr-101")
@@ -303,6 +330,7 @@ class CloudOnlyAndThumbnailTest {
         assertTrue(repo.refreshLocalMedia(MediaScanScope()) is Outcome.Success)
         val id = db.mediaDao().findByLocalUri(uri)!!.id
         val sha = "c".repeat(64)
+        localHashes[uri] = sha
         db.syncStateDao().transitionSyncState(id, SyncState.QUEUED)
         db.syncStateDao().transitionSyncState(id, SyncState.UPLOADING)
         db.syncStateDao().beginUncertainUpload(id, "corr-301")
@@ -340,6 +368,151 @@ class CloudOnlyAndThumbnailTest {
         assertEquals(SyncState.CLOUD_ONLY, entity.syncState)
         assertNull(entity.localUri)
         assertEquals(listOf(42L to 501L), gateway.evictedTargets)
+    }
+
+    private fun backedUpScan(uri: String, sizeBytes: Long = 2048L, modifiedMs: Long = 5_000L) = ScannedMediaItem(
+        localUri = uri,
+        mediaType = MediaType.IMAGE,
+        fileName = "edit.jpg",
+        mimeType = "image/jpeg",
+        sizeBytes = sizeBytes,
+        width = 100,
+        height = 100,
+        durationMs = 0L,
+        takenAt = 1000L,
+        relativePath = "DCIM/Camera/",
+        dateModifiedEpochMs = modifiedMs
+    )
+
+    private suspend fun givenBackedUpItem(uri: String, sha: String): String {
+        scannedItems.add(backedUpScan(uri))
+        assertTrue(repo.refreshLocalMedia(MediaScanScope()) is Outcome.Success)
+        val id = db.mediaDao().findByLocalUri(uri)!!.id
+        db.syncStateDao().transitionSyncState(id, SyncState.QUEUED)
+        db.syncStateDao().transitionSyncState(id, SyncState.UPLOADING)
+        db.syncStateDao().beginUncertainUpload(id, "corr-edit")
+        db.syncStateDao().markSyncedWithTelegramRef(id, sha, TelegramBackupRef(42L, 777L, 1, 2))
+        localHashes[uri] = sha
+        gateway.directVerifyMatch = TelegramConfirmedBackup(
+            chatId = 42L,
+            messageId = 777L,
+            metadata = PhotxBackupMetadata(sha, "corr-edit"),
+            fileName = "edit.jpg",
+            byteCount = 2048L
+        )
+        return id
+    }
+
+    private suspend fun assertEditedCopyDetached(id: String, uri: String, originalSha: String) {
+        val edited = db.mediaDao().getById(id)!!
+        assertEquals(SyncState.LOCAL_ONLY, edited.syncState)
+        assertEquals(uri, edited.localUri)
+        assertNull(edited.telegramMessageId)
+        assertNull(edited.sha256)
+        val original = db.mediaDao().findCloudOnlyItems().single()
+        assertEquals(originalSha, original.sha256)
+        assertEquals(777L, original.telegramMessageId)
+        assertEquals("corr-edit", original.uploadCorrelationToken)
+        assertNull(original.localUri)
+    }
+
+    @Test
+    fun `given photo edited without rescan_when freeing up_then deletion is refused and both versions kept`() =
+        runTest {
+            val uri = "content://media/external/images/media/401"
+            val sha = "d".repeat(64)
+            val id = givenBackedUpItem(uri, sha)
+            localHashes[uri] = "e".repeat(64)
+
+            assertTrue(repo.prepareFreeUpSpace { _, _ -> } is Outcome.Failure)
+            assertEquals(0, gateway.directVerifyCalls)
+            assertEditedCopyDetached(id, uri, sha)
+        }
+
+    @Test
+    fun `given unreadable local file_when freeing up_then deletion is refused and state unchanged`() = runTest {
+        val uri = "content://media/external/images/media/402"
+        val id = givenBackedUpItem(uri, "d".repeat(64))
+        localHashes.remove(uri)
+
+        assertTrue(repo.verifyRemoteBackupForDeletion(id) is Outcome.Failure)
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById(id)!!.syncState)
+    }
+
+    @Test
+    fun `given same size edit_when rescanned_then edited photo needs backup again`() = runTest {
+        val uri = "content://media/external/images/media/403"
+        val sha = "d".repeat(64)
+        val id = givenBackedUpItem(uri, sha)
+        scannedItems[0] = backedUpScan(uri, modifiedMs = 9_000L)
+
+        // Unreadable now: keep SYNCED, but check again on the next scan.
+        localHashes.remove(uri)
+        repo.refreshLocalMedia(MediaScanScope())
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById(id)!!.syncState)
+
+        localHashes[uri] = "e".repeat(64)
+        repo.refreshLocalMedia(MediaScanScope())
+        assertEditedCopyDetached(id, uri, sha)
+    }
+
+    @Test
+    fun `given photo restored from cloud_when edited and rescanned_then original is kept under another id`() = runTest {
+        val uri = "content://media/external/images/media/405"
+        val sha = "d".repeat(64)
+        val cloudId = stableCloudMediaId(42L, 777L)
+        val backup = TelegramConfirmedBackup(
+            chatId = 42L,
+            messageId = 777L,
+            metadata = PhotxBackupMetadata(sha, "corr-edit"),
+            fileName = "edit.jpg",
+            byteCount = 2048L,
+            mimeType = "image/jpeg"
+        )
+        gateway.discoveryPages = listOf(TelegramDiscoveryPage(listOf(backup), 0L, 0))
+        assertTrue(repo.discoverCloudOnlyMedia() is Outcome.Success)
+        db.openHelper.writableDatabase.execSQL(
+            "UPDATE media_items SET local_uri = '$uri', sync_state = 'SYNCED', date_modified_ms = 5000 " +
+                "WHERE id = '$cloudId'"
+        )
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById(cloudId)?.syncState)
+        localHashes[uri] = "e".repeat(64)
+        scannedItems.add(backedUpScan(uri, modifiedMs = 9_000L))
+
+        assertTrue(repo.refreshLocalMedia(MediaScanScope()) is Outcome.Success)
+        assertEditedCopyDetached(cloudId, uri, sha)
+    }
+
+    @Test
+    fun `given touched but identical photo_when rescanned_then stays synced and is hashed once`() = runTest {
+        val uri = "content://media/external/images/media/404"
+        val id = givenBackedUpItem(uri, "d".repeat(64))
+        scannedItems[0] = backedUpScan(uri, modifiedMs = 9_000L)
+        hashCalls = 0
+
+        repo.refreshLocalMedia(MediaScanScope())
+        repo.refreshLocalMedia(MediaScanScope())
+        assertEquals(1, hashCalls)
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById(id)!!.syncState)
+    }
+
+    @Test
+    fun `given v2 video backup_when mapped on new device_then name type and capture date are recovered`() {
+        val details = PhotxMediaDetails("clip.mp4", "video/mp4", 1_600_000_000_000L, 1920, 1080, 9_000L)
+        val entity = TelegramConfirmedBackup(
+            chatId = 42L,
+            messageId = 888L,
+            metadata = PhotxBackupMetadata("f".repeat(64), "corr-video", details),
+            fileName = "clip.mp4",
+            byteCount = 10L,
+            mimeType = "video/mp4",
+            dateSeconds = 1_700_000_000L
+        ).toCloudOnlyEntity()
+        assertEquals(MediaType.VIDEO, entity.mediaType)
+        assertEquals("clip.mp4", entity.fileName)
+        assertEquals(1_600_000_000_000L, entity.takenAt)
+        assertEquals(1920, entity.width)
+        assertEquals(9_000L, entity.durationMs)
     }
 
     private class FakeCloudGateway : TelegramBackupGateway {

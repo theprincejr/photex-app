@@ -337,7 +337,12 @@ internal class DefaultGalleryRepository(
         scannedItems.forEach { scanned ->
             val reboundSnapshot = reboundByNewUri[scanned.localUri]
             val existing = trackedByUri[scanned.localUri]
-            val unchangedMetadata = existing != null && existing.matchesScannedMetadata(scanned)
+            if (!checkBackedUpContent(existing, scanned)) {
+                // Leave the stored fingerprint alone so the next scan checks this file again.
+                skipped += 1
+                return@forEach
+            }
+            val unchangedMetadata = existing != null && existing.matchesScannedFile(scanned)
             val resolvedId: String
             val activeSnapshot = reboundSnapshot ?: existing
 
@@ -357,7 +362,7 @@ internal class DefaultGalleryRepository(
 
             if (needsThumbnailGeneration(
                     activeSnapshot,
-                    metadataChanged = !unchangedMetadata && reboundSnapshot == null
+                    metadataChanged = reboundSnapshot == null && existing?.needsNewThumbnail(scanned) == true
                 )
             ) {
                 thumbRequests += ThumbnailWorkItem(
@@ -369,6 +374,51 @@ internal class DefaultGalleryRepository(
         }
 
         return ScanReconciliationAccum(inserted, updated, skipped, thumbRequests)
+    }
+
+    /**
+     * Re-hashes a backed-up file whose size or modified time changed, detaching it from its backup if
+     * it was edited. Returns `false` only when the file could not be read.
+     */
+    private suspend fun checkBackedUpContent(existing: LocalTrackedSnapshot?, scanned: ScannedMediaItem): Boolean {
+        val needsCheck = uploadFileStager != null &&
+            existing?.syncState == SyncState.SYNCED &&
+            existing.contentMayDiffer(scanned)
+        val item = if (needsCheck) mediaDao.getById(existing.id) else null
+        return item == null || compareLocalCopyWithBackup(item) != LocalCopyCheck.UNREADABLE
+    }
+
+    private suspend fun compareLocalCopyWithBackup(item: MediaItemEntity): LocalCopyCheck {
+        val localUri = item.localUri
+        val backedUpSha = item.sha256
+        val localSha = localUri?.let { (uploadFileStager?.computeSha256(it) as? Outcome.Success)?.value }
+        return when {
+            localUri == null || backedUpSha.isNullOrBlank() || localSha.isNullOrBlank() -> LocalCopyCheck.UNREADABLE
+
+            localSha.equals(backedUpSha, ignoreCase = true) -> LocalCopyCheck.MATCHES_BACKUP
+
+            else -> {
+                val chatId = item.telegramChatId?.takeIf { it != 0L }
+                val messageId = item.telegramMessageId?.takeIf { it > 0L }
+                mediaDao.detachEditedLocalCopy(
+                    id = item.id,
+                    expectedLocalUri = localUri,
+                    expectedSha256 = backedUpSha,
+                    cloudItemId = if (chatId != null && messageId != null) {
+                        unusedCloudMediaId(chatId, messageId)
+                    } else {
+                        null
+                    }
+                )
+                LocalCopyCheck.EDITED
+            }
+        }
+    }
+
+    /** A photo restored from the cloud already owns the stable cloud ID, so its original needs another one. */
+    private suspend fun unusedCloudMediaId(chatId: Long, messageId: Long): String {
+        val stableId = stableCloudMediaId(chatId, messageId)
+        return if (mediaDao.getById(stableId) == null) stableId else UUID.randomUUID().toString()
     }
 
     private suspend fun upsertDiscoveredFolders(scannedItems: List<ScannedMediaItem>) {
@@ -965,6 +1015,19 @@ internal class DefaultGalleryRepository(
                 ?: return@withContext Outcome.Failure(
                     AppError.Validation("Media item is not verified as SYNCED with remote correlation metadata.")
                 )
+            when (compareLocalCopyWithBackup(item)) {
+                LocalCopyCheck.MATCHES_BACKUP -> Unit
+
+                LocalCopyCheck.EDITED -> return@withContext Outcome.Failure(
+                    AppError.Validation(
+                        "This item was edited after it was backed up. Back up the edited version before removing it."
+                    )
+                )
+
+                LocalCopyCheck.UNREADABLE -> return@withContext Outcome.Failure(
+                    AppError.Io("Unable to compare the file on this device with its backup, so it was kept.")
+                )
+            }
             val gateway = telegramBackupGateway
                 ?: return@withContext Outcome.Failure(AppError.Unexpected("Telegram backup gateway is unavailable."))
             when (
@@ -1083,6 +1146,8 @@ internal class DefaultGalleryRepository(
         val sha256: String,
         val correlationToken: String
     )
+
+    private enum class LocalCopyCheck { MATCHES_BACKUP, EDITED, UNREADABLE }
 
     private data class ThumbnailWorkItem(val itemId: String, val sourceUri: String, val mediaType: MediaType)
 

@@ -860,7 +860,7 @@ private fun MetadataInfoSheet(item: GalleryMediaItem) {
         Text(text = item.fileName, style = PhotxTheme.typography.titleLarge, color = colors.onSurface)
         MetadataRow(label = "Type", value = item.mimeType)
         MetadataRow(label = "Resolution", value = "${item.width} × ${item.height}")
-        MetadataRow(label = "Size", value = formatBytes(item.sizeBytes))
+        MetadataRow(label = "Size", value = if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "Unknown")
         MetadataRow(label = "Sync State", value = item.syncState.name)
         MetadataRow(
             label = "SHA-256",

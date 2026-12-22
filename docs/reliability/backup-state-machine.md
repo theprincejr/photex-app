@@ -4,7 +4,7 @@
 - `LOCAL_ONLY` -> `{QUEUED}` (plus explicit evidence-backed remote reconciliation transition to `SYNCED` via `SyncStateDao` when remote backup + local SHA-256 match are verified).
 - `QUEUED` -> `{UPLOADING, FAILED}` (plus evidence-backed reconciliation to `SYNCED` when already backed up).
 - `UPLOADING` -> `{SYNCED, FAILED}`
-- `SYNCED` -> `{CLOUD_ONLY}`
+- `SYNCED` -> `{CLOUD_ONLY}` (plus `MediaDao.detachEditedLocalCopy`: when a fresh local SHA-256 differs from the backup, the edited file returns to `LOCAL_ONLY` and the original backup is kept as a separate `CLOUD_ONLY` item).
 - `CLOUD_ONLY` -> `{SYNCED, FAILED}`
 - `FAILED` -> `{QUEUED}` (plus evidence-backed reconciliation to `SYNCED` when verified remotely).
 

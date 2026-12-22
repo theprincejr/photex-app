@@ -57,18 +57,32 @@ internal fun LocalTrackedSnapshot.matchesScannedMetadata(scanned: ScannedMediaIt
         takenAt == scanned.takenAt &&
         folderId == scanned.resolvedFolderId()
 
+/** `true` when the file may hold different bytes than the ones already backed up. */
+internal fun LocalTrackedSnapshot.contentMayDiffer(scanned: ScannedMediaItem): Boolean =
+    sizeBytes != scanned.sizeBytes ||
+        (dateModifiedEpochMs > 0L && dateModifiedEpochMs != scanned.dateModifiedEpochMs)
+
+internal fun LocalTrackedSnapshot.matchesScannedFile(scanned: ScannedMediaItem): Boolean =
+    matchesScannedMetadata(scanned) && dateModifiedEpochMs == scanned.dateModifiedEpochMs
+
+internal fun LocalTrackedSnapshot.needsNewThumbnail(scanned: ScannedMediaItem): Boolean =
+    !matchesScannedMetadata(scanned) || contentMayDiffer(scanned)
+
+internal fun stableCloudMediaId(chatId: Long, messageId: Long): String =
+    UUID.nameUUIDFromBytes("tg:$chatId:$messageId".toByteArray()).toString()
+
 internal fun TelegramConfirmedBackup.toCloudOnlyEntity(
     fallbackNowMs: Long = System.currentTimeMillis(),
     accountUserId: Long? = null
 ): MediaItemEntity {
-    val stableCloudId = UUID.nameUUIDFromBytes("tg:$chatId:$messageId".toByteArray()).toString()
+    val details = metadata.details
     val inferredType = if (mimeType.startsWith("video/", ignoreCase = true)) {
         MediaType.VIDEO
     } else {
         MediaType.IMAGE
     }
     return MediaItemEntity(
-        id = stableCloudId,
+        id = stableCloudMediaId(chatId, messageId),
         sha256 = metadata.sha256,
         localUri = null,
         localThumbPath = null,
@@ -80,10 +94,14 @@ internal fun TelegramConfirmedBackup.toCloudOnlyEntity(
         fileName = fileName,
         mimeType = mimeType,
         sizeBytes = byteCount,
-        width = 0,
-        height = 0,
-        durationMs = 0L,
-        takenAt = if (dateSeconds > 0L) dateSeconds * 1_000L else fallbackNowMs,
+        width = details?.width ?: 0,
+        height = details?.height ?: 0,
+        durationMs = details?.durationMs ?: 0L,
+        takenAt = when {
+            details != null && details.takenAtEpochMs > 0L -> details.takenAtEpochMs
+            dateSeconds > 0L -> dateSeconds * 1_000L
+            else -> fallbackNowMs
+        },
         syncState = SyncState.CLOUD_ONLY,
         uploadCorrelationToken = metadata.correlationToken,
         uploadAttemptUncertain = false,

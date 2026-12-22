@@ -52,8 +52,8 @@ class PhotxBackupMetadataCodecTest {
 
     @Test
     fun `given unsupported version_when decoded_then returns UnsupportedVersion`() {
-        val v2 = "#photx v2\nsha256:$validSha\ncorr:$validToken"
-        assertEquals(BackupMetadataDecodeResult.UnsupportedVersion("v2"), PhotxBackupMetadataCodec.decode(v2))
+        val v3 = "#photx v3\nsha256:$validSha\ncorr:$validToken"
+        assertEquals(BackupMetadataDecodeResult.UnsupportedVersion("v3"), PhotxBackupMetadataCodec.decode(v3))
 
         val bare = "#photx\nsha256:$validSha\ncorr:$validToken"
         assertEquals(BackupMetadataDecodeResult.UnsupportedVersion(""), PhotxBackupMetadataCodec.decode(bare))
@@ -78,6 +78,43 @@ class PhotxBackupMetadataCodecTest {
 
         val unknownField = "#photx v1\nsha256:$validSha\ncorr:$validToken\nextra:123"
         assertTrue(PhotxBackupMetadataCodec.decode(unknownField) is BackupMetadataDecodeResult.Malformed)
+    }
+
+    @Test
+    fun `given media details_when encoded as v2 and decoded_then all details survive`() {
+        val metadata = PhotxBackupMetadata(
+            sha256 = validSha,
+            correlationToken = validToken,
+            details = PhotxMediaDetails("Trip: day 1 \u0b95.mp4", "video/mp4", 1_700_000_000_123L, 1920, 1080, 65_000L)
+        )
+        val caption = (PhotxBackupMetadataCodec.encode(metadata) as Outcome.Success).value
+        assertTrue(caption.startsWith("#photx v2\n"))
+        assertEquals(BackupMetadataDecodeResult.Valid(metadata), PhotxBackupMetadataCodec.decode(caption))
+    }
+
+    @Test
+    fun `given hostile or oversized file name_when encoded_then identity is intact and extension kept`() {
+        val hostile = PhotxMediaDetails(fileName = "a\nsha256:bad\n${"x".repeat(400)}.jpg")
+        val caption = (
+            PhotxBackupMetadataCodec.encode(PhotxBackupMetadata(validSha, validToken, hostile)) as Outcome.Success
+            ).value
+        val decoded = PhotxBackupMetadataCodec.decode(caption) as BackupMetadataDecodeResult.Valid
+        assertEquals(validSha, decoded.metadata.sha256)
+        val name = decoded.metadata.details?.fileName.orEmpty()
+        assertTrue(name.endsWith(".jpg"))
+        assertEquals(PhotxBackupMetadata.MAX_FILE_NAME_LENGTH, name.length)
+    }
+
+    @Test
+    fun `given v2 with unknown or unusable details_when decoded_then backup is still recognised`() {
+        val caption = "#photx v2\nsha256:$validSha\ncorr:$validToken\ntaken_at:soon\nw:-5\nfuture:1"
+        val decoded = PhotxBackupMetadataCodec.decode(caption)
+        assertEquals(
+            BackupMetadataDecodeResult.Valid(PhotxBackupMetadata(validSha, validToken, PhotxMediaDetails())),
+            decoded
+        )
+        val badSha = "#photx v2\nsha256:nope\ncorr:$validToken"
+        assertTrue(PhotxBackupMetadataCodec.decode(badSha) is BackupMetadataDecodeResult.Malformed)
     }
 
     @Test

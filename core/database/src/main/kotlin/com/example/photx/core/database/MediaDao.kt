@@ -416,6 +416,54 @@ public abstract class MediaDao {
         val PROMOTABLE_LOCAL_STATES = setOf(SyncState.LOCAL_ONLY, SyncState.QUEUED, SyncState.FAILED)
     }
 
+    @Query(
+        "UPDATE media_items SET sync_state = 'LOCAL_ONLY', sha256 = NULL, telegram_chat_id = NULL, " +
+            "telegram_message_id = NULL, telegram_file_id = NULL, telegram_thumb_file_id = NULL, " +
+            "telegram_account_user_id = NULL, upload_correlation_token = NULL, " +
+            "upload_attempt_uncertain = 0, dedup_canonical_id = NULL, queue_origin = 'MANUAL' " +
+            "WHERE id = :id AND sync_state = 'SYNCED' AND local_uri = :expectedLocalUri AND sha256 = :expectedSha256"
+    )
+    protected abstract suspend fun resetEditedToLocalOnly(
+        id: String,
+        expectedLocalUri: String,
+        expectedSha256: String
+    ): Int
+
+    @Query("UPDATE media_items SET dedup_canonical_id = :newCanonicalId WHERE dedup_canonical_id = :oldCanonicalId")
+    protected abstract suspend fun repointDuplicates(oldCanonicalId: String, newCanonicalId: String): Int
+
+    /**
+     * Separates a `SYNCED` item from its backup after its local bytes were found to differ from
+     * [expectedSha256]. The edited file becomes `LOCAL_ONLY` so it can be backed up, and the backed-up
+     * original is kept as its own `CLOUD_ONLY` item. Returns `false` if the row changed concurrently.
+     */
+    @Transaction
+    public open suspend fun detachEditedLocalCopy(
+        id: String,
+        expectedLocalUri: String,
+        expectedSha256: String,
+        cloudItemId: String?
+    ): Boolean {
+        val original = getById(id)
+        val detached = original != null && resetEditedToLocalOnly(id, expectedLocalUri, expectedSha256) == 1
+        if (detached && cloudItemId != null) {
+            // Size is unknown (0): the row may already describe the edited file. SHA-256 still verifies restores.
+            val cloudItem = original.copy(
+                id = cloudItemId,
+                localUri = null,
+                localThumbPath = null,
+                sizeBytes = 0L,
+                syncState = SyncState.CLOUD_ONLY,
+                folderId = null,
+                dateModifiedEpochMs = 0L,
+                generationModified = null
+            )
+            check(insertLocalIgnore(cloudItem) != -1L) { "Unable to preserve original cloud backup for id=$id." }
+            repointDuplicates(oldCanonicalId = id, newCanonicalId = cloudItemId)
+        }
+        return detached
+    }
+
     @Query("SELECT * FROM media_items WHERE sync_state = :syncState ORDER BY taken_at ASC, id ASC LIMIT 1")
     public abstract suspend fun findNextBySyncState(syncState: SyncState): MediaItemEntity?
 

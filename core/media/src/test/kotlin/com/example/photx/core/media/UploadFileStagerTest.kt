@@ -151,6 +151,28 @@ class UploadFileStagerTest {
         assertFalse(activeStaged.exists())
     }
 
+    @Test
+    fun `given staged file_when named for upload_then keeps bytes under real name and is cleaned up`() = runTest {
+        val stager = AndroidUploadFileStager(
+            context = context,
+            dispatcherProvider = testDispatchers(testScheduler),
+            availableBytesProvider = { 500L * 1024L * 1024L }
+        )
+        val dir = File(context.filesDir, "upload_staging").apply { mkdirs() }
+        val staged = File(dir, "item-9.staged").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+
+        val named = File(stager.nameStagedFileForUpload("item-9", staged.absolutePath, "../My clip.mp4"))
+        assertEquals(".._My clip.mp4", named.name)
+        assertEquals("item-9.named", named.parentFile?.name)
+        assertEquals(listOf<Byte>(4, 5, 6), named.readBytes().toList())
+        assertFalse(staged.exists())
+
+        assertEquals(0, stager.sweepOrphanedStagingFiles(activeMediaIds = setOf("item-9")))
+        assertTrue(named.exists())
+        assertTrue(stager.deleteStagedFile("item-9"))
+        assertFalse(named.exists())
+    }
+
     private fun expectedSha256(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 

@@ -40,6 +40,13 @@ public interface UploadFileStager {
 
     public suspend fun prepareUploadThumbnail(itemId: String, localThumbPath: String?): String? = null
 
+    /**
+     * Moves a staged file to a path ending in [fileName], because Telegram names and types the
+     * uploaded document after its local path. Returns the original path if it cannot be moved.
+     */
+    public suspend fun nameStagedFileForUpload(itemId: String, stagedFilePath: String, fileName: String): String =
+        stagedFilePath
+
     public suspend fun deleteStagedFile(itemId: String): Boolean
 
     public suspend fun sweepOrphanedStagingFiles(
@@ -148,6 +155,22 @@ internal class AndroidUploadFileStager(
             }
         }
 
+    override suspend fun nameStagedFileForUpload(itemId: String, stagedFilePath: String, fileName: String): String =
+        withContext(dispatcherProvider.io) {
+            val uploadName = toUploadFileName(fileName)
+            if (itemId.isBlank() || uploadName == null) return@withContext stagedFilePath
+            val dir = File(stagingDir, "${sanitizeStagingKey(itemId)}$NAMED_DIR_EXTENSION")
+            try {
+                dir.deleteRecursively()
+                Files.createDirectories(dir.toPath())
+                val named = File(dir, uploadName)
+                moveStagingFileAtomically(File(stagedFilePath), named)
+                named.absolutePath
+            } catch (_: IOException) {
+                stagedFilePath
+            }
+        }
+
     override suspend fun deleteStagedFile(itemId: String): Boolean = withContext(dispatcherProvider.io) {
         if (itemId.isBlank()) return@withContext false
         val safeKey = sanitizeStagingKey(itemId)
@@ -159,22 +182,29 @@ internal class AndroidUploadFileStager(
             ?: true
         val mainDeleted = !stagedFile.exists() || stagedFile.delete()
         val thumbDeleted = !thumbFile.exists() || thumbFile.delete()
-        partDeleted && mainDeleted && thumbDeleted
+        val namedDeleted = File(stagingDir, "$safeKey$NAMED_DIR_EXTENSION").deleteRecursively()
+        partDeleted && mainDeleted && thumbDeleted && namedDeleted
     }
 
     override suspend fun sweepOrphanedStagingFiles(activeMediaIds: Set<String>, staleAgeMs: Long, nowMs: Long): Int =
         withContext(dispatcherProvider.io) {
             val files = stagingDir.listFiles() ?: return@withContext 0
-            val protectedNames = activeMediaIds.mapTo(HashSet()) { id -> "${sanitizeStagingKey(id)}$STAGED_EXTENSION" }
+            val protectedNames = activeMediaIds.flatMapTo(HashSet()) { id ->
+                val key = sanitizeStagingKey(id)
+                listOf("$key$STAGED_EXTENSION", "$key$NAMED_DIR_EXTENSION")
+            }
             var deleted = 0
             files.forEach { candidate ->
                 val ageMs = nowMs - candidate.lastModified()
                 val shouldDelete = when {
                     candidate.name.contains(".part.") -> ageMs >= staleAgeMs || activeMediaIds.isEmpty()
-                    candidate.name.endsWith(STAGED_EXTENSION) -> candidate.name !in protectedNames
+
+                    candidate.name.endsWith(STAGED_EXTENSION) ||
+                        candidate.name.endsWith(NAMED_DIR_EXTENSION) -> candidate.name !in protectedNames
+
                     else -> false
                 }
-                if (shouldDelete && candidate.delete()) {
+                if (shouldDelete && candidate.deleteRecursively()) {
                     deleted += 1
                 }
             }
@@ -243,6 +273,7 @@ internal class AndroidUploadFileStager(
     private companion object {
         const val STAGING_DIR_NAME = "upload_staging"
         const val STAGED_EXTENSION = ".staged"
+        const val NAMED_DIR_EXTENSION = ".named"
         const val STAGED_THUMB_EXTENSION = ".thumb.jpg"
         const val JPEG_THUMB_QUALITY = 82
     }
@@ -254,6 +285,15 @@ private fun defaultAvailableBytes(dir: File): Long {
 }
 
 private fun sanitizeStagingKey(itemId: String): String = itemId.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+
+private const val MAX_UPLOAD_NAME_BYTES = 200
+
+/** Returns a single safe path segment for [fileName], or `null` when none can be derived. */
+internal fun toUploadFileName(fileName: String): String? {
+    val clean = fileName.map { if (it == '/' || it == '\\' || it.isISOControl()) '_' else it }.joinToString("").trim()
+    val usable = clean.isNotEmpty() && clean.any { it != '.' }
+    return clean.takeIf { usable && it.toByteArray(Charsets.UTF_8).size <= MAX_UPLOAD_NAME_BYTES }
+}
 
 private fun ByteArray.toLowerHex(): String = joinToString(separator = "") { byte ->
     "%02x".format(byte)

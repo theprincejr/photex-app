@@ -432,9 +432,10 @@ internal class TdlibBackupGateway(
                 telegramFileId = candidate.telegramFileId,
                 telegramThumbFileId = candidate.telegramThumbFileId,
                 metadata = decoded.metadata,
-                fileName = candidate.fileName.ifBlank { "telegram_${candidate.messageId}" },
+                fileName = decoded.metadata.details?.fileName
+                    ?: candidate.fileName.ifBlank { "telegram_${candidate.messageId}" },
                 byteCount = candidate.byteCount,
-                mimeType = candidate.mimeType,
+                mimeType = decoded.metadata.details?.mimeType ?: candidate.mimeType,
                 dateSeconds = candidate.dateSeconds
             )
         } else {
@@ -704,14 +705,12 @@ private fun validateCandidate(
     val metadata = decoded?.metadata?.takeIf {
         it.correlationToken == correlationToken && it.sha256 == expectedSha256
     }
-    val fileNameMatches = expectedFileName == null ||
-        candidate.fileName.isBlank() ||
-        candidate.fileName == expectedFileName ||
-        candidate.fileName.endsWith(".staged")
+    // The file name is not compared: SHA-256 plus correlation token identify the backup, and a photo
+    // renamed on the phone after upload must stay verifiable and restorable.
     val sizeMatches = expectedByteCount == null ||
         candidate.byteCount <= 0L ||
         candidate.byteCount == expectedByteCount
-    return if (metadata != null && fileNameMatches && sizeMatches) {
+    return if (metadata != null && sizeMatches) {
         TelegramConfirmedBackup(
             chatId = candidate.chatId,
             messageId = candidate.messageId,
