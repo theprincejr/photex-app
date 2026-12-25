@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.photx.core.designsystem.PhotxTheme
 
+private const val DISABLED_ALPHA = 0.4f
 private val MIN_TOUCH_SIZE = 48.dp
 private val ACTION_ICON_SIZE = 22.dp
 private val BACK_ICON_SIZE = 34.dp
@@ -80,12 +82,18 @@ public fun PhotxIconAction(
  * Chevron that returns to the previous screen.
  */
 @Composable
-public fun PhotxBackAction(onClick: () -> Unit, modifier: Modifier = Modifier, contentDescription: String = "Back") {
+public fun PhotxBackAction(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    contentDescription: String = "Back",
+    tint: Color = PhotxTheme.colorScheme.primary
+) {
     PhotxIconAction(
         icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
         contentDescription = contentDescription,
         onClick = onClick,
         modifier = modifier,
+        tint = tint,
         iconSize = BACK_ICON_SIZE
     )
 }
@@ -98,13 +106,15 @@ public fun PhotxPillButton(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     containerColor: Color = PhotxTheme.syncColors.ctaContainer,
     contentColor: Color = PhotxTheme.syncColors.onCtaContainer
 ) {
     Box(
         modifier = modifier
             .defaultMinSize(minHeight = MIN_TOUCH_SIZE)
-            .clickable(role = Role.Button, onClick = onClick)
+            .alpha(if (enabled) 1f else DISABLED_ALPHA)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .clip(CircleShape)
             .background(containerColor)
             .padding(horizontal = PILL_BUTTON_HORIZONTAL_PADDING, vertical = PILL_BUTTON_VERTICAL_PADDING),

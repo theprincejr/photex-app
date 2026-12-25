@@ -12,12 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -28,7 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.FreeUpSpaceSummary
-import com.example.photx.core.ui.PhotxPillButton
+import com.example.photx.core.ui.PhotxAlert
+import com.example.photx.core.ui.PhotxListDivider
+import com.example.photx.core.ui.PhotxListRow
+import com.example.photx.core.ui.PhotxListSection
 import java.util.Locale
 
 private const val BYTES_PER_KB = 1024.0
@@ -43,33 +42,29 @@ internal fun FreeUpSpaceCard(
     onConfirmFreeUp: () -> Unit
 ) {
     var showConfirmDialog by remember { mutableStateOf(false) }
-    val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
     val formattedSize = formatReclaimableBytes(summary.totalBytes)
 
-    Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surface) {
-        Column(modifier = Modifier.fillMaxWidth().padding(spacing.md)) {
-            Text(text = "Free up device space", style = PhotxTheme.typography.titleMedium, color = colors.onSurface)
-            Spacer(modifier = Modifier.height(spacing.xs))
-            Text(
-                text = if (summary.itemCount > 0) {
-                    "${summary.itemCount} backed-up item(s) • $formattedSize can be freed"
-                } else {
-                    "No backed-up local copies to free up."
-                },
-                style = PhotxTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant
-            )
-            if (isPreparing) {
-                Spacer(modifier = Modifier.height(spacing.md))
-                FreeUpVerificationProgress(progress = progress)
-            } else if (summary.itemCount > 0) {
-                Spacer(modifier = Modifier.height(spacing.md))
-                PhotxPillButton(
-                    text = "Free up $formattedSize",
-                    onClick = { showConfirmDialog = true }
-                )
+    PhotxListSection {
+        PhotxListRow(
+            title = "Free up device space",
+            subtitle = if (summary.itemCount > 0) {
+                "${summary.itemCount} backed-up item(s) • $formattedSize can be freed"
+            } else {
+                "No backed-up local copies to free up."
             }
+        )
+        if (isPreparing) {
+            Column(modifier = Modifier.padding(start = spacing.md, end = spacing.md, bottom = spacing.md)) {
+                FreeUpVerificationProgress(progress = progress)
+            }
+        } else if (summary.itemCount > 0) {
+            PhotxListDivider()
+            PhotxListRow(
+                title = "Free up $formattedSize",
+                titleColor = PhotxTheme.colorScheme.primary,
+                onClick = { showConfirmDialog = true }
+            )
         }
     }
 
@@ -107,21 +102,13 @@ private fun FreeUpVerificationProgress(progress: Pair<Int, Int>?) {
 
 @Composable
 private fun FreeUpConfirmDialog(itemCount: Int, formattedSize: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Free up $formattedSize?") },
-        text = {
-            Text(
-                "PhotX will verify all $itemCount backed-up item(s) in Telegram Saved Messages " +
-                    "before removing their local device copies. Cloud-only copies remain viewable and restorable."
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text("Free Up") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
+    PhotxAlert(
+        title = "Free up $formattedSize?",
+        message = "PhotX will verify all $itemCount backed-up item(s) in Telegram Saved Messages " +
+            "before removing their local device copies. Cloud-only copies remain viewable and restorable.",
+        confirmLabel = "Free Up",
+        onConfirm = onConfirm,
+        onDismiss = onDismiss
     )
 }
 

@@ -1,12 +1,8 @@
 package com.example.photx.feature.gallery
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -17,12 +13,14 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
+import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -30,15 +28,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.model.SyncState
-import com.example.photx.core.ui.PhotxBadgeDisplayMode
 import com.example.photx.core.ui.PhotxEmptyState
 import com.example.photx.core.ui.PhotxErrorState
+import com.example.photx.core.ui.PhotxIconRowDividerInset
 import com.example.photx.core.ui.PhotxLargeTitle
+import com.example.photx.core.ui.PhotxListDivider
+import com.example.photx.core.ui.PhotxListRow
+import com.example.photx.core.ui.PhotxListSection
 import com.example.photx.core.ui.PhotxPhotoThumbnailTile
-import com.example.photx.core.ui.PhotxPillButton
+import com.example.photx.core.ui.PhotxRowIcon
 import com.example.photx.core.ui.PhotxSearchField
-import com.example.photx.core.ui.PhotxSyncStatusBadge
 import com.example.photx.core.ui.PhotxTitleScaffold
+import com.example.photx.core.ui.displayLabel
+import com.example.photx.core.ui.icon
 import com.example.photx.core.ui.scrolledPx
 import com.example.photx.core.ui.withMargins
 
@@ -107,7 +109,7 @@ public fun BackupScreen(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = barPadding.withMargins(horizontal = spacing.md),
-            verticalArrangement = Arrangement.spacedBy(spacing.md)
+            verticalArrangement = Arrangement.spacedBy(spacing.lg)
         ) {
             item(key = "large_title") { PhotxLargeTitle(title = BACKUP_TITLE, startPadding = 0.dp) }
             item {
@@ -176,108 +178,68 @@ private fun BackupAccountCard(
     onOpenAuth: () -> Unit,
     onDiscoverCloudMedia: () -> Unit
 ) {
-    val colors = PhotxTheme.colorScheme
-    val spacing = PhotxTheme.spacing
-    Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surface) {
-        Column(modifier = Modifier.fillMaxWidth().padding(spacing.md)) {
-            Text(
-                text = accountLabel?.let { "Connected as $it" } ?: "Telegram Not Connected",
-                style = PhotxTheme.typography.titleMedium,
-                color = colors.onSurface
-            )
-            Spacer(modifier = Modifier.height(spacing.xs))
-            Text(
-                text = "Total local & indexed media: $totalCount",
-                style = PhotxTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(spacing.md))
-            PhotxPillButton(
-                text = if (accountLabel == null) "Sign In to Telegram" else "Sync Cloud Catalogue",
-                onClick = if (accountLabel == null) onOpenAuth else onDiscoverCloudMedia
-            )
-        }
+    val syncColors = PhotxTheme.syncColors
+    PhotxListSection {
+        PhotxListRow(
+            title = accountLabel?.let { "Connected as $it" } ?: "Telegram Not Connected",
+            subtitle = "Total local & indexed media: $totalCount",
+            icon = PhotxRowIcon(Icons.Rounded.AccountCircle, syncColors.ctaContainer, syncColors.onCtaContainer)
+        )
+        PhotxListDivider(startInset = PhotxIconRowDividerInset)
+        PhotxListRow(
+            title = if (accountLabel == null) "Sign In to Telegram" else "Sync Cloud Catalogue",
+            titleColor = PhotxTheme.colorScheme.primary,
+            onClick = if (accountLabel == null) onOpenAuth else onDiscoverCloudMedia
+        )
     }
 }
 
 @Composable
 private fun DeviceFoldersEntryCard(enabledFolderCount: Int, totalFolderCount: Int, onOpenDeviceFolders: () -> Unit) {
-    val colors = PhotxTheme.colorScheme
-    val spacing = PhotxTheme.spacing
-    Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surface) {
-        Column(modifier = Modifier.fillMaxWidth().padding(spacing.md)) {
-            Text(
-                text = "Device folders",
-                style = PhotxTheme.typography.titleMedium,
-                color = colors.onSurface
-            )
-            Spacer(modifier = Modifier.height(spacing.xs))
-            Text(
-                text = when {
-                    totalFolderCount == 0 -> "Choose device folders to back up automatically."
-                    enabledFolderCount == 0 -> "$totalFolderCount folder(s) discovered • Auto-backup off"
-                    else -> "$enabledFolderCount of $totalFolderCount folder(s) backing up automatically"
-                },
-                style = PhotxTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(spacing.md))
-            PhotxPillButton(
-                text = "Back up device folders",
-                onClick = onOpenDeviceFolders
-            )
-        }
+    val syncColors = PhotxTheme.syncColors
+    PhotxListSection {
+        PhotxListRow(
+            title = "Device folders",
+            subtitle = when {
+                totalFolderCount == 0 -> "Choose device folders to back up automatically."
+                enabledFolderCount == 0 -> "$totalFolderCount folder(s) discovered • Auto-backup off"
+                else -> "$enabledFolderCount of $totalFolderCount folder(s) backing up automatically"
+            },
+            icon = PhotxRowIcon(Icons.Rounded.Folder, syncColors.ctaContainer, syncColors.onCtaContainer),
+            showChevron = true,
+            onClick = onOpenDeviceFolders
+        )
     }
 }
 
 @Composable
 private fun BackupCountsCard(summary: BackupSummaryUiState) {
-    val spacing = PhotxTheme.spacing
-    val colors = PhotxTheme.colorScheme
-    Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surface) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(spacing.md),
-            verticalArrangement = Arrangement.spacedBy(spacing.xs)
-        ) {
-            SyncCountRow(state = SyncState.LOCAL_ONLY, count = summary.localOnlyCount)
-            SyncCountRow(state = SyncState.QUEUED, count = summary.queuedCount)
-            SyncCountRow(state = SyncState.UPLOADING, count = summary.uploadingCount)
-            SyncCountRow(state = SyncState.SYNCED, count = summary.syncedCount)
-            SyncCountRow(state = SyncState.CLOUD_ONLY, count = summary.cloudOnlyCount)
-            SyncCountRow(state = SyncState.FAILED, count = summary.failedCount)
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(
-                    text = "Pending Reconciliation",
-                    style = PhotxTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant
-                )
-                Text(
-                    text = summary.waitingForReconciliationCount.toString(),
-                    style = PhotxTheme.typography.titleMedium,
-                    color = colors.onSurface
-                )
-            }
+    val counts = listOf(
+        SyncState.LOCAL_ONLY to summary.localOnlyCount,
+        SyncState.QUEUED to summary.queuedCount,
+        SyncState.UPLOADING to summary.uploadingCount,
+        SyncState.SYNCED to summary.syncedCount,
+        SyncState.CLOUD_ONLY to summary.cloudOnlyCount,
+        SyncState.FAILED to summary.failedCount
+    )
+    PhotxListSection(header = "Library") {
+        counts.forEach { (state, count) ->
+            val colorPair = PhotxTheme.syncColors.forState(state)
+            PhotxListRow(
+                title = state.displayLabel(),
+                value = count.toString(),
+                icon = PhotxRowIcon(state.icon(), colorPair.container, colorPair.onContainer)
+            )
+            PhotxListDivider(startInset = PhotxIconRowDividerInset)
         }
-    }
-}
-
-@Composable
-private fun SyncCountRow(state: SyncState, count: Int) {
-    val colors = PhotxTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        PhotxSyncStatusBadge(
-            syncState = state,
-            displayMode = PhotxBadgeDisplayMode.ALL,
-            showLabel = true
-        )
-        Text(
-            text = count.toString(),
-            style = PhotxTheme.typography.titleMedium,
-            color = colors.onSurface
+        PhotxListRow(
+            title = "Pending Reconciliation",
+            value = summary.waitingForReconciliationCount.toString(),
+            icon = PhotxRowIcon(
+                symbol = Icons.Rounded.Sync,
+                container = PhotxTheme.colorScheme.surfaceContainerHigh,
+                tint = PhotxTheme.colorScheme.onSurface
+            )
         )
     }
 }

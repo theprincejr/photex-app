@@ -31,6 +31,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +54,7 @@ import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.model.SyncState
+import com.example.photx.core.ui.PHOTO_GRID_DEFAULT_COLUMNS
 import com.example.photx.core.ui.PhotxDateHeader
 import com.example.photx.core.ui.PhotxEmptyState
 import com.example.photx.core.ui.PhotxErrorState
@@ -60,12 +64,12 @@ import com.example.photx.core.ui.PhotxPermissionBanner
 import com.example.photx.core.ui.PhotxPhotoThumbnailTile
 import com.example.photx.core.ui.PhotxTextAction
 import com.example.photx.core.ui.PhotxTitleScaffold
+import com.example.photx.core.ui.photxPinchColumns
 import com.example.photx.core.ui.scrolledPx
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val GRID_COLUMN_COUNT = 4
 private val STATUS_DOT_SIZE = 8.dp
 private val ACCOUNT_LABEL_MAX_WIDTH = 84.dp
 private const val PHOTOS_TITLE = "All Photos"
@@ -132,7 +136,7 @@ public fun PhotosRoute(
 }
 
 /**
- * Stateless chronological Photos screen displaying the 4-column WebP grid, date headers,
+ * Stateless chronological Photos screen displaying a WebP grid that pinches between 3 and 7 columns, date headers,
  * permission guidance, multi-select controls, backup queueing, and loading/empty/error states.
  */
 @Composable
@@ -323,10 +327,12 @@ private fun PhotosBody(
     val isPagingLoading = pagedItems.loadState.refresh is LoadState.Loading
     val pagingError = (pagedItems.loadState.refresh as? LoadState.Error)?.error?.localizedMessage
 
+    var columns by rememberSaveable { mutableIntStateOf(PHOTO_GRID_DEFAULT_COLUMNS) }
+
     LazyVerticalGrid(
-        columns = GridCells.Fixed(GRID_COLUMN_COUNT),
+        columns = GridCells.Fixed(columns),
         state = gridState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().photxPinchColumns(columns) { columns = it },
         horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
         verticalArrangement = Arrangement.spacedBy(spacing.xxs),
         contentPadding = contentPadding
@@ -368,6 +374,7 @@ private fun PhotosBody(
                     )
                     PhotxPhotoThumbnailTile(
                         item = entry.tile,
+                        modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
                         isSelected = itemId in uiState.selectedIds,
                         selectionEnabled = uiState.isSelectionMode,
                         onClick = { if (uiState.isSelectionMode) onToggleSelection(itemId) else onOpenMedia(itemId) },

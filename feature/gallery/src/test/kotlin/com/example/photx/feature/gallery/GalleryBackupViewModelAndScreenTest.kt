@@ -5,8 +5,10 @@ import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.paging.PagingSource
 import androidx.paging.PagingState
@@ -213,14 +215,18 @@ class GalleryBackupViewModelAndScreenTest {
         }
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Resume Backup"))
         composeRule.onNodeWithText("Resume Backup").performClick()
-        composeRule.onNodeWithText("Retry 3 Failed").performClick()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Retry 3 Failed"))
+        composeRule.onNodeWithText("Retry 3 Failed").performScrollTo().performClick()
         assertTrue(resumed)
         assertTrue(retried)
         composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Backup settings"))
-        composeRule.onNodeWithText("Wi-Fi only (unmetered)").assertIsDisplayed()
-        composeRule.onNodeWithText("While charging only").assertIsDisplayed()
-        assertFalse(wifiToggled)
+        composeRule.onNodeWithText("Wi-Fi only (unmetered)").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Wi-Fi only (unmetered)").performScrollTo().performClick()
+        assertTrue(wifiToggled)
         assertFalse(chargingToggled)
+        composeRule.onNodeWithText("While charging only").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("While charging only").performScrollTo().performClick()
+        assertTrue(chargingToggled)
     }
 
     @Test

@@ -114,7 +114,8 @@ private fun SyncState.isActionableInSmartMode(): Boolean = when (this) {
     SyncState.LOCAL_ONLY -> false
 }
 
-private fun SyncState.displayLabel(): String = when (this) {
+/** Short name shown to people for this state. */
+public fun SyncState.displayLabel(): String = when (this) {
     SyncState.LOCAL_ONLY -> "On Device"
     SyncState.QUEUED -> "Queued"
     SyncState.UPLOADING -> "Uploading"
@@ -123,7 +124,8 @@ private fun SyncState.displayLabel(): String = when (this) {
     SyncState.FAILED -> "Failed"
 }
 
-private fun SyncState.icon(): ImageVector = when (this) {
+/** Symbol that stands for this state. */
+public fun SyncState.icon(): ImageVector = when (this) {
     SyncState.LOCAL_ONLY -> Icons.Rounded.PhoneAndroid
     SyncState.QUEUED -> Icons.Rounded.Schedule
     SyncState.UPLOADING -> Icons.Rounded.CloudUpload

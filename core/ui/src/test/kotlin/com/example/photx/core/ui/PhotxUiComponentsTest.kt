@@ -1,31 +1,46 @@
 package com.example.photx.core.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.unit.dp
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -79,6 +94,55 @@ class PhotxUiComponentsTest {
         composeRule.onNode(hasScrollAction()).performScrollToIndex(40)
         composeRule.onNodeWithText("Albums").assertDoesNotExist()
         composeRule.onNodeWithText("Row 39").assertIsDisplayed()
+    }
+
+    @Test
+    fun `given photo grid_when pinched_then columns change within limits and one finger still taps`() {
+        var columns by mutableIntStateOf(4)
+        var taps = 0
+        composeRule.setContent {
+            Box(
+                modifier = Modifier
+                    .size(200.dp)
+                    .testTag("grid")
+                    .photxPinchColumns(columns) { columns = it }
+                    .clickable { taps += 1 }
+            )
+        }
+        val grid = composeRule.onNodeWithTag("grid")
+
+        grid.performTouchInput { pinch(center, center - Offset(60f, 0f), center, center + Offset(60f, 0f)) }
+        composeRule.runOnIdle { assertTrue("Spreading fingers should show fewer columns, was $columns", columns < 4) }
+        assertEquals(0, taps)
+        grid.performClick()
+        assertEquals(1, taps)
+
+        assertEquals(3, columnsAfterPinch(columns = 3, zoom = 2f))
+        assertEquals(7, columnsAfterPinch(columns = 7, zoom = 0.5f))
+        assertEquals(5, columnsAfterPinch(columns = 4, zoom = 0.75f))
+        assertEquals(4, columnsAfterPinch(columns = 4, zoom = 1.1f))
+    }
+
+    @Test
+    fun `given switch and alert_when used_then report the change and the chosen action`() {
+        var checked by mutableStateOf(false)
+        var confirmed = false
+        composeRule.setContent {
+            PhotxTheme {
+                PhotxSwitch(checked = checked, onCheckedChange = { checked = it }, contentDescription = "Wi-Fi only")
+                PhotxAlert(
+                    title = "Free up space?",
+                    message = "Copies stay in Telegram.",
+                    confirmLabel = "Free Up",
+                    onConfirm = { confirmed = true },
+                    onDismiss = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithContentDescription("Wi-Fi only").assertIsOff().performClick().assertIsOn()
+        composeRule.onNodeWithText("Free Up").performClick()
+        assertTrue(confirmed)
     }
 
     @Test

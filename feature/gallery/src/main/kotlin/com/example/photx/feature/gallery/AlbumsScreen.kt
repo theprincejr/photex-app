@@ -1,19 +1,22 @@
 package com.example.photx.feature.gallery
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.heading
@@ -24,18 +27,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.DeviceFolderSummary
 import com.example.photx.core.domain.gallery.GalleryMediaItem
+import com.example.photx.core.ui.PHOTO_GRID_DEFAULT_COLUMNS
 import com.example.photx.core.ui.PhotxAlbumCard
 import com.example.photx.core.ui.PhotxAlbumCardUiModel
 import com.example.photx.core.ui.PhotxBackAction
 import com.example.photx.core.ui.PhotxEmptyState
 import com.example.photx.core.ui.PhotxLargeTitle
 import com.example.photx.core.ui.PhotxPhotoThumbnailTile
+import com.example.photx.core.ui.PhotxSwitch
 import com.example.photx.core.ui.PhotxTitleScaffold
+import com.example.photx.core.ui.photxPinchColumns
 import com.example.photx.core.ui.scrolledPx
 import com.example.photx.core.ui.withMargins
 
 private const val ALBUMS_COLUMN_COUNT = 2
-private const val ALBUM_DETAIL_COLUMN_COUNT = 4
 private const val ALBUMS_TITLE = "Albums"
 
 /**
@@ -187,7 +192,6 @@ public fun AlbumDetailScreen(
     backupFolder: DeviceFolderSummary? = null,
     onToggleFolderBackup: (folderId: String, enabled: Boolean) -> Unit = { _, _ -> }
 ) {
-    val spacing = PhotxTheme.spacing
     val gridState = rememberLazyGridState()
     var pendingEnableFolder by remember { mutableStateOf<DeviceFolderSummary?>(null) }
 
@@ -230,21 +234,40 @@ public fun AlbumDetailScreen(
                 modifier = Modifier.padding(contentPadding)
             )
         } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(ALBUM_DETAIL_COLUMN_COUNT),
-                state = gridState,
-                modifier = Modifier.fillMaxSize(),
+            AlbumMediaGrid(
+                items = items,
+                gridState = gridState,
                 contentPadding = contentPadding,
-                horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-                verticalArrangement = Arrangement.spacedBy(spacing.xxs)
-            ) {
-                items(items, key = { it.id }) { item ->
-                    PhotxPhotoThumbnailTile(
-                        item = item.toTileUiModel(),
-                        onClick = { onOpenMedia(item.id) }
-                    )
-                }
-            }
+                onOpenMedia = onOpenMedia
+            )
+        }
+    }
+}
+
+@Composable
+private fun AlbumMediaGrid(
+    items: List<GalleryMediaItem>,
+    gridState: LazyGridState,
+    contentPadding: PaddingValues,
+    onOpenMedia: (String) -> Unit
+) {
+    val spacing = PhotxTheme.spacing
+    var columns by rememberSaveable { mutableIntStateOf(PHOTO_GRID_DEFAULT_COLUMNS) }
+
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(columns),
+        state = gridState,
+        modifier = Modifier.fillMaxSize().photxPinchColumns(columns) { columns = it },
+        contentPadding = contentPadding,
+        horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+        verticalArrangement = Arrangement.spacedBy(spacing.xxs)
+    ) {
+        items(items, key = { it.id }) { item ->
+            PhotxPhotoThumbnailTile(
+                item = item.toTileUiModel(),
+                modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null),
+                onClick = { onOpenMedia(item.id) }
+            )
         }
     }
 }
@@ -258,7 +281,7 @@ private fun FolderBackupSwitch(checked: Boolean, onCheckedChange: (Boolean) -> U
         color = PhotxTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.padding(end = spacing.xs)
     )
-    Switch(checked = checked, onCheckedChange = onCheckedChange)
+    PhotxSwitch(checked = checked, onCheckedChange = onCheckedChange, contentDescription = "Back up this folder")
 }
 
 internal fun resolveFolderForAlbum(albumId: GalleryAlbumId, folders: List<DeviceFolderSummary>): DeviceFolderSummary? =
