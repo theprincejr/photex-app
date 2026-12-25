@@ -8,10 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -23,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.backup.BackupPreferences
 import com.example.photx.core.domain.gallery.BackupExecutionState
+import com.example.photx.core.ui.PhotxPillButton
 
 internal fun LazyListScope.backupControlItems(
     uiState: GalleryUiState,
@@ -106,36 +104,22 @@ private fun ExecutionStatusActionsRow(
     if (!showPause && !showResume && !showRetry) return
 
     val colors = PhotxTheme.colorScheme
-    val syncColors = PhotxTheme.syncColors
     val spacing = PhotxTheme.spacing
     Spacer(modifier = Modifier.height(spacing.md))
     Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
         if (showPause || showResume) {
-            Button(
-                onClick = if (showPause) onPauseBackup else onResumeBackup,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = syncColors.ctaContainer,
-                    contentColor = syncColors.onCtaContainer
-                )
-            ) {
-                Text(
-                    text = if (showPause) "Pause Backup" else "Resume Backup",
-                    style = PhotxTheme.typography.labelLarge
-                )
-            }
+            PhotxPillButton(
+                text = if (showPause) "Pause Backup" else "Resume Backup",
+                onClick = if (showPause) onPauseBackup else onResumeBackup
+            )
         }
         if (showRetry) {
-            Button(
+            PhotxPillButton(
+                text = "Retry $failedCount Failed",
                 onClick = onRetryFailedBackups,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.errorContainer,
-                    contentColor = colors.onErrorContainer
-                )
-            ) {
-                Text(text = "Retry $failedCount Failed", style = PhotxTheme.typography.labelLarge)
-            }
+                containerColor = colors.errorContainer,
+                contentColor = colors.onErrorContainer
+            )
         }
     }
 }

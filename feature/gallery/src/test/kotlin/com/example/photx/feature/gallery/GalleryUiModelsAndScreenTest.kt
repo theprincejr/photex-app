@@ -5,12 +5,14 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.photx.core.designsystem.PhotxTheme
+import com.example.photx.core.domain.gallery.DeviceFolderSummary
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
 import java.time.LocalDate
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -38,7 +40,7 @@ class GalleryUiModelsAndScreenTest {
             sampleItem(id = "4", fileName = "IMG_004.jpg", syncState = SyncState.FAILED)
         )
 
-        val albums = deriveAlbums(items)
+        val albums = deriveAlbums(items, cameraFolder = cameraFolder(totalCount = 2))
         assertEquals(
             listOf(
                 GalleryAlbumId.RECENTS,
@@ -131,6 +133,44 @@ class GalleryUiModelsAndScreenTest {
         }
         composeRule.onNodeWithText("beach").assertIsDisplayed()
     }
+
+    @Test
+    fun `given extra device photos_when deriving albums_then camera counts only its own folder`() {
+        val items = (1..5).map { sampleItem(id = "$it", fileName = "IMG_$it.jpg") }
+
+        val camera = deriveAlbums(items, cameraFolder(totalCount = 2)).first { it.first == GalleryAlbumId.CAMERA }
+
+        assertEquals(2, camera.second.itemCount)
+        assertEquals(emptyList<GalleryAlbumId>(), deriveAlbums(items).map { it.first } - GalleryAlbumId.RECENTS)
+    }
+
+    @Test
+    fun `given dates_when finding timeline sections_then older months share one heading and recent days do not`() {
+        val today = LocalDate.of(2026, 12, 25)
+        fun key(date: LocalDate) = timelineSectionKey(date, today)
+
+        assertEquals(key(LocalDate.of(2026, 11, 3)), key(LocalDate.of(2026, 11, 28)))
+        assertNotEquals(key(LocalDate.of(2026, 11, 3)), key(LocalDate.of(2025, 11, 3)))
+        assertNotEquals(key(LocalDate.of(2026, 12, 3)), key(LocalDate.of(2026, 12, 4)))
+
+        val firstOfMonth = LocalDate.of(2026, 12, 1)
+        val yesterday = timelineSectionKey(LocalDate.of(2026, 11, 30), firstOfMonth)
+        assertNotEquals(yesterday, timelineSectionKey(LocalDate.of(2026, 11, 29), firstOfMonth))
+    }
+
+    private fun cameraFolder(totalCount: Int) = DeviceFolderSummary(
+        folderId = "external_primary:1",
+        displayName = "Camera",
+        relativePath = "DCIM/Camera",
+        volumeName = "external_primary",
+        autoBackupEnabled = false,
+        totalCount = totalCount,
+        backedUpCount = 0,
+        queuedOrUploadingCount = 0,
+        eligibleLocalCount = totalCount,
+        coverThumbPath = null,
+        coverLocalUri = null
+    )
 
     private fun sampleItem(
         id: String,

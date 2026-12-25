@@ -1,10 +1,10 @@
 package com.example.photx.feature.gallery
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,17 +12,15 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -35,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -43,10 +42,14 @@ import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.DeviceFolderSummary
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
+import com.example.photx.core.ui.PhotxBackAction
 import com.example.photx.core.ui.PhotxBadgeDisplayMode
 import com.example.photx.core.ui.PhotxEmptyState
 import com.example.photx.core.ui.PhotxMediaTileUiModel
 import com.example.photx.core.ui.PhotxPhotoThumbnailTile
+import com.example.photx.core.ui.PhotxTitleScaffold
+import com.example.photx.core.ui.scrolledPx
+import com.example.photx.core.ui.withMargins
 
 private val FOLDER_THUMB_SIZE = 56.dp
 
@@ -83,8 +86,8 @@ public fun DeviceFoldersScreen(
     modifier: Modifier = Modifier,
     onOpenFolder: (String) -> Unit = {}
 ) {
-    val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
+    val listState = rememberLazyListState()
     var pendingEnableFolder by remember { mutableStateOf<DeviceFolderSummary?>(null) }
 
     pendingEnableFolder?.let { folder ->
@@ -98,64 +101,47 @@ public fun DeviceFoldersScreen(
         )
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .statusBarsPadding(),
-        contentPadding = PaddingValues(spacing.md),
-        verticalArrangement = Arrangement.spacedBy(spacing.sm)
-    ) {
-        item { DeviceFoldersHeader(onBack = onBack) }
-        item { DeviceFoldersBanner(enabledCount = folders.count { it.autoBackupEnabled }) }
-        val statusMessage = errorMessage ?: feedbackMessage
-        if (statusMessage != null) {
-            item { FolderFeedbackBanner(message = statusMessage, isError = errorMessage != null) }
-        }
-        if (folders.isEmpty()) {
-            item {
-                PhotxEmptyState(
-                    title = "No device folders found",
-                    message = "Grant media access and refresh Photos to discover folders on this device."
-                )
+    PhotxTitleScaffold(
+        title = "Device folders",
+        scrolledPx = listState::scrolledPx,
+        modifier = modifier,
+        largeTitle = false,
+        leading = { PhotxBackAction(onClick = onBack) }
+    ) { barPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = barPadding.withMargins(horizontal = spacing.md, extraTop = spacing.sm),
+            verticalArrangement = Arrangement.spacedBy(spacing.sm)
+        ) {
+            item { DeviceFoldersBanner(enabledCount = folders.count { it.autoBackupEnabled }) }
+            val statusMessage = errorMessage ?: feedbackMessage
+            if (statusMessage != null) {
+                item { FolderFeedbackBanner(message = statusMessage, isError = errorMessage != null) }
             }
-        } else {
-            items(folders, key = { it.folderId }) { folder ->
-                DeviceFolderRow(
-                    folder = folder,
-                    onOpenFolder = { onOpenFolder(folder.folderId) },
-                    onCheckedChange = { checked ->
-                        if (checked && folder.eligibleLocalCount > 0) {
-                            pendingEnableFolder = folder
-                        } else {
-                            onToggleFolder(folder.folderId, checked)
+            if (folders.isEmpty()) {
+                item {
+                    PhotxEmptyState(
+                        title = "No device folders found",
+                        message = "Grant media access and refresh Photos to discover folders on this device."
+                    )
+                }
+            } else {
+                items(folders, key = { it.folderId }) { folder ->
+                    DeviceFolderRow(
+                        folder = folder,
+                        onOpenFolder = { onOpenFolder(folder.folderId) },
+                        onCheckedChange = { checked ->
+                            if (checked && folder.eligibleLocalCount > 0) {
+                                pendingEnableFolder = folder
+                            } else {
+                                onToggleFolder(folder.folderId, checked)
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun DeviceFoldersHeader(onBack: () -> Unit) {
-    val colors = PhotxTheme.colorScheme
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = colors.onBackground
-            )
-        }
-        Text(
-            text = "Device folders",
-            style = PhotxTheme.typography.headlineMedium,
-            color = colors.onBackground
-        )
     }
 }
 
@@ -207,7 +193,7 @@ private fun DeviceFolderRow(folder: DeviceFolderSummary, onOpenFolder: () -> Uni
     val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
     Surface(
-        onClick = onOpenFolder,
+        modifier = Modifier.clickable(role = Role.Button, onClick = onOpenFolder),
         shape = RoundedCornerShape(PhotxTheme.radii.banner),
         color = colors.surface
     ) {

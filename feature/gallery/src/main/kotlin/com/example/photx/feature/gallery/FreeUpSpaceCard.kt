@@ -12,11 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -31,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.FreeUpSpaceSummary
+import com.example.photx.core.ui.PhotxPillButton
 import java.util.Locale
 
 private const val BYTES_PER_KB = 1024.0
@@ -46,7 +44,6 @@ internal fun FreeUpSpaceCard(
 ) {
     var showConfirmDialog by remember { mutableStateOf(false) }
     val colors = PhotxTheme.colorScheme
-    val syncColors = PhotxTheme.syncColors
     val spacing = PhotxTheme.spacing
     val formattedSize = formatReclaimableBytes(summary.totalBytes)
 
@@ -68,16 +65,10 @@ internal fun FreeUpSpaceCard(
                 FreeUpVerificationProgress(progress = progress)
             } else if (summary.itemCount > 0) {
                 Spacer(modifier = Modifier.height(spacing.md))
-                Button(
-                    onClick = { showConfirmDialog = true },
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = syncColors.ctaContainer,
-                        contentColor = syncColors.onCtaContainer
-                    )
-                ) {
-                    Text(text = "Free up $formattedSize", style = PhotxTheme.typography.labelLarge)
-                }
+                PhotxPillButton(
+                    text = "Free up $formattedSize",
+                    onClick = { showConfirmDialog = true }
+                )
             }
         }
     }

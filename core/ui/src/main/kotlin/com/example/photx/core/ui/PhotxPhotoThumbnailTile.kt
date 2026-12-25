@@ -1,8 +1,6 @@
 package com.example.photx.core.ui
 
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
+import com.example.photx.core.designsystem.PhotxMotion
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
@@ -97,7 +96,7 @@ public fun PhotxPhotoThumbnailTile(
     val scaleModifier = if (selectionEnabled || isSelected) {
         val tileScale by animateFloatAsState(
             targetValue = if (isSelected) SELECTED_TILE_SCALE else 1f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+            animationSpec = PhotxMotion.snappy,
             label = "tileSelectionScale"
         )
         Modifier.graphicsLayer {
@@ -117,6 +116,11 @@ public fun PhotxPhotoThumbnailTile(
     Box(
         modifier = modifier
             .aspectRatio(1f)
+            .combinedClickable(
+                role = Role.Image,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .then(scaleModifier)
             .clip(tileShape)
             .background(colors.surfaceContainerHigh)
@@ -126,11 +130,6 @@ public fun PhotxPhotoThumbnailTile(
                     selected = isSelected
                 }
             }
-            .combinedClickable(
-                role = Role.Image,
-                onClick = onClick,
-                onLongClick = onLongClick
-            )
     ) {
         ThumbnailImageContent(
             localThumbPath = item.localThumbPath,

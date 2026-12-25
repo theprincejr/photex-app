@@ -211,7 +211,7 @@ class GalleryBackupViewModelAndScreenTest {
                 )
             }
         }
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Backup Paused"))
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Resume Backup"))
         composeRule.onNodeWithText("Resume Backup").performClick()
         composeRule.onNodeWithText("Retry 3 Failed").performClick()
         assertTrue(resumed)

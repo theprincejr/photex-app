@@ -1,36 +1,30 @@
 package com.example.photx.feature.gallery
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.photx.core.designsystem.PhotxTheme
@@ -39,10 +33,18 @@ import com.example.photx.core.model.SyncState
 import com.example.photx.core.ui.PhotxBadgeDisplayMode
 import com.example.photx.core.ui.PhotxEmptyState
 import com.example.photx.core.ui.PhotxErrorState
+import com.example.photx.core.ui.PhotxLargeTitle
 import com.example.photx.core.ui.PhotxPhotoThumbnailTile
+import com.example.photx.core.ui.PhotxPillButton
+import com.example.photx.core.ui.PhotxSearchField
 import com.example.photx.core.ui.PhotxSyncStatusBadge
+import com.example.photx.core.ui.PhotxTitleScaffold
+import com.example.photx.core.ui.scrolledPx
+import com.example.photx.core.ui.withMargins
 
 private const val SEARCH_COLUMN_COUNT = 4
+private const val BACKUP_TITLE = "Backup"
+private const val SEARCH_TITLE = "Search"
 
 /**
  * Backup summary screen reflecting live Room synchronization counts and Telegram account state.
@@ -96,60 +98,59 @@ public fun BackupScreen(
     onSetChargingOnly: (Boolean) -> Unit = {},
     onFreeUpSpace: () -> Unit = {}
 ) {
-    val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
     val summary = uiState.backupSummary
+    val listState = rememberLazyListState()
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize().background(colors.background).statusBarsPadding(),
-        contentPadding = PaddingValues(spacing.md, spacing.md, spacing.md, spacing.dockBottomClearance),
-        verticalArrangement = Arrangement.spacedBy(spacing.md)
-    ) {
-        item { Text(text = "Backup", style = PhotxTheme.typography.headlineMedium, color = colors.onBackground) }
-        item {
-            BackupAccountCard(
-                accountLabel = uiState.accountLabel,
-                totalCount = summary.totalCount,
-                onOpenAuth = onOpenAuth,
-                onDiscoverCloudMedia = onDiscoverCloudMedia
-            )
-        }
-        (uiState.refreshErrorMessage ?: uiState.backupErrorMessage)?.let { err ->
-            item { PhotxErrorState(title = "Sync status warning", message = err, onRetry = onRetryScan) }
-        }
-        uiState.backupFeedbackMessage?.let { feedback -> item { BackupFeedbackBanner(feedback = feedback) } }
-        if (summary.totalCount == 0) {
+    PhotxTitleScaffold(title = BACKUP_TITLE, scrolledPx = listState::scrolledPx, modifier = modifier) { barPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = barPadding.withMargins(horizontal = spacing.md),
+            verticalArrangement = Arrangement.spacedBy(spacing.md)
+        ) {
+            item(key = "large_title") { PhotxLargeTitle(title = BACKUP_TITLE, startPadding = 0.dp) }
             item {
-                PhotxEmptyState(
-                    title = "No indexed media",
-                    message = "Index local photos first, then select items in Photos to queue a backup."
+                BackupAccountCard(
+                    accountLabel = uiState.accountLabel,
+                    totalCount = summary.totalCount,
+                    onOpenAuth = onOpenAuth,
+                    onDiscoverCloudMedia = onDiscoverCloudMedia
                 )
             }
-        } else {
-            item { BackupCountsCard(summary = summary) }
-        }
-        item {
-            DeviceFoldersEntryCard(
-                enabledFolderCount = enabledFolderCount,
-                totalFolderCount = totalFolderCount,
-                onOpenDeviceFolders = onOpenDeviceFolders
-            )
-        }
-        backupControlItems(
-            uiState = uiState,
-            onPauseBackup = onPauseBackup,
-            onResumeBackup = onResumeBackup,
-            onRetryFailedBackups = onRetryFailedBackups,
-            onSetWifiOnly = onSetWifiOnly,
-            onSetChargingOnly = onSetChargingOnly,
-            onFreeUpSpace = onFreeUpSpace
-        )
-        if (summary.totalCount > 0 && !summary.hasAnyBackupActivity) {
+            (uiState.refreshErrorMessage ?: uiState.backupErrorMessage)?.let { err ->
+                item { PhotxErrorState(title = "Sync status warning", message = err, onRetry = onRetryScan) }
+            }
+            uiState.backupFeedbackMessage?.let { feedback -> item { BackupFeedbackBanner(feedback = feedback) } }
+            if (summary.totalCount == 0) {
+                item {
+                    PhotxEmptyState(
+                        title = "No indexed media",
+                        message = "Index local photos first, then select items in Photos to queue a backup."
+                    )
+                }
+            } else {
+                item { BackupCountsCard(summary = summary) }
+            }
             item {
-                PhotxEmptyState(
-                    title = "No backups queued yet",
-                    message = "Open Photos, tap Select, choose local media, and tap Back Up to start."
-                )
+                DeviceFoldersEntryCard(enabledFolderCount, totalFolderCount, onOpenDeviceFolders)
+            }
+            backupControlItems(
+                uiState = uiState,
+                onPauseBackup = onPauseBackup,
+                onResumeBackup = onResumeBackup,
+                onRetryFailedBackups = onRetryFailedBackups,
+                onSetWifiOnly = onSetWifiOnly,
+                onSetChargingOnly = onSetChargingOnly,
+                onFreeUpSpace = onFreeUpSpace
+            )
+            if (summary.totalCount > 0 && !summary.hasAnyBackupActivity) {
+                item {
+                    PhotxEmptyState(
+                        title = "No backups queued yet",
+                        message = "Open Photos, tap Select, choose local media, and tap Back Up to start."
+                    )
+                }
             }
         }
     }
@@ -176,7 +177,6 @@ private fun BackupAccountCard(
     onDiscoverCloudMedia: () -> Unit
 ) {
     val colors = PhotxTheme.colorScheme
-    val syncColors = PhotxTheme.syncColors
     val spacing = PhotxTheme.spacing
     Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surface) {
         Column(modifier = Modifier.fillMaxWidth().padding(spacing.md)) {
@@ -192,19 +192,10 @@ private fun BackupAccountCard(
                 color = colors.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(spacing.md))
-            Button(
-                onClick = if (accountLabel == null) onOpenAuth else onDiscoverCloudMedia,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = syncColors.ctaContainer,
-                    contentColor = syncColors.onCtaContainer
-                )
-            ) {
-                Text(
-                    text = if (accountLabel == null) "Sign In to Telegram" else "Sync Cloud Catalogue",
-                    style = PhotxTheme.typography.labelLarge
-                )
-            }
+            PhotxPillButton(
+                text = if (accountLabel == null) "Sign In to Telegram" else "Sync Cloud Catalogue",
+                onClick = if (accountLabel == null) onOpenAuth else onDiscoverCloudMedia
+            )
         }
     }
 }
@@ -212,7 +203,6 @@ private fun BackupAccountCard(
 @Composable
 private fun DeviceFoldersEntryCard(enabledFolderCount: Int, totalFolderCount: Int, onOpenDeviceFolders: () -> Unit) {
     val colors = PhotxTheme.colorScheme
-    val syncColors = PhotxTheme.syncColors
     val spacing = PhotxTheme.spacing
     Surface(shape = RoundedCornerShape(PhotxTheme.radii.banner), color = colors.surface) {
         Column(modifier = Modifier.fillMaxWidth().padding(spacing.md)) {
@@ -232,19 +222,10 @@ private fun DeviceFoldersEntryCard(enabledFolderCount: Int, totalFolderCount: In
                 color = colors.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(spacing.md))
-            Button(
-                onClick = onOpenDeviceFolders,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = syncColors.ctaContainer,
-                    contentColor = syncColors.onCtaContainer
-                )
-            ) {
-                Text(
-                    text = "Back up device folders",
-                    style = PhotxTheme.typography.labelLarge
-                )
-            }
+            PhotxPillButton(
+                text = "Back up device folders",
+                onClick = onOpenDeviceFolders
+            )
         }
     }
 }
@@ -330,70 +311,51 @@ public fun SearchScreen(
     onOpenMedia: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
+    val gridState = rememberLazyGridState()
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .statusBarsPadding()
-    ) {
-        Text(
-            text = "Search",
-            style = PhotxTheme.typography.headlineMedium,
-            color = colors.onBackground,
-            modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.md)
-        )
-        OutlinedTextField(
-            value = query,
-            onValueChange = onQueryChange,
-            placeholder = { Text("Search filename, video, cloud_only…") },
-            leadingIcon = { Icon(imageVector = Icons.Rounded.Search, contentDescription = null) },
-            trailingIcon = {
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(imageVector = Icons.Rounded.Clear, contentDescription = "Clear search")
-                    }
+    PhotxTitleScaffold(title = SEARCH_TITLE, scrolledPx = gridState::scrolledPx, modifier = modifier) { barPadding ->
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(SEARCH_COLUMN_COUNT),
+            state = gridState,
+            modifier = Modifier.fillMaxSize(),
+            horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
+            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
+            contentPadding = barPadding
+        ) {
+            item(key = "large_title", span = { GridItemSpan(maxLineSpan) }) { PhotxLargeTitle(title = SEARCH_TITLE) }
+            item(key = "search_field", span = { GridItemSpan(maxLineSpan) }) {
+                PhotxSearchField(
+                    query = query,
+                    onQueryChange = onQueryChange,
+                    placeholder = "Search filename, video, cloud_only…",
+                    modifier = Modifier.padding(start = spacing.md, end = spacing.md, bottom = spacing.md)
+                )
+            }
+            if (results.isEmpty() || query.isBlank()) {
+                item(key = "search_message", span = { GridItemSpan(maxLineSpan) }) { SearchMessage(query = query) }
+            } else {
+                items(results, key = { it.id }) { item ->
+                    PhotxPhotoThumbnailTile(item = item.toTileUiModel(), onClick = { onOpenMedia(item.id) })
                 }
-            },
-            singleLine = true,
-            shape = CircleShape,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = spacing.md)
-        )
-        Spacer(modifier = Modifier.height(spacing.md))
-        SearchResultsBody(query = query, results = results, onOpenMedia = onOpenMedia)
+            }
+        }
     }
 }
 
 @Composable
-private fun SearchResultsBody(query: String, results: List<GalleryMediaItem>, onOpenMedia: (String) -> Unit) {
-    val spacing = PhotxTheme.spacing
-    when {
-        query.isBlank() -> PhotxEmptyState(
+private fun SearchMessage(query: String) {
+    if (query.isBlank()) {
+        PhotxEmptyState(
             title = "Search your library",
             message = "Filter local photos and videos by filename, type, or sync status.",
             icon = Icons.Rounded.Search
         )
-
-        results.isEmpty() -> PhotxEmptyState(
+    } else {
+        PhotxEmptyState(
             title = "No matching items",
             message = "No indexed media matched \"$query\".",
             icon = Icons.Rounded.Search
         )
-
-        else -> LazyVerticalGrid(
-            columns = GridCells.Fixed(SEARCH_COLUMN_COUNT),
-            modifier = Modifier.fillMaxSize(),
-            horizontalArrangement = Arrangement.spacedBy(spacing.xxs),
-            verticalArrangement = Arrangement.spacedBy(spacing.xxs),
-            contentPadding = PaddingValues(bottom = spacing.dockBottomClearance)
-        ) {
-            items(results, key = { it.id }) { item ->
-                PhotxPhotoThumbnailTile(item = item.toTileUiModel(), onClick = { onOpenMedia(item.id) })
-            }
-        }
     }
 }

@@ -23,11 +23,15 @@ import com.example.photx.core.ui.PhotxAlbumCardUiModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.LocalDate
 import javax.inject.Inject
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -65,10 +69,13 @@ public class GalleryViewModel @Inject constructor(
                     .insertSeparators { before, after ->
                         val afterItem = after ?: return@insertSeparators null
                         val afterDate = formatDateSectionKey(afterItem.item.takenAt)
-                        val beforeDate = before?.let { formatDateSectionKey(it.item.takenAt) }
-                        if (beforeDate == null || beforeDate != afterDate) {
+                        val sectionKey = timelineSectionKey(afterDate, today)
+                        val previousKey = before?.let {
+                            timelineSectionKey(formatDateSectionKey(it.item.takenAt), today)
+                        }
+                        if (previousKey != sectionKey) {
                             GalleryTimelineUiModel.DateHeader(
-                                dateKey = afterDate.toString(),
+                                dateKey = sectionKey,
                                 title = formatDateHeaderTitle(date = afterDate, today = today)
                             )
                         } else {
@@ -82,22 +89,33 @@ public class GalleryViewModel @Inject constructor(
         observeTimelineUseCase(limit = RECENT_WINDOW_LIMIT)
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
-    public val albums: StateFlow<List<Pair<GalleryAlbumId, PhotxAlbumCardUiModel>>> =
-        recentItems
-            .map(::deriveAlbums)
+    public val deviceFolders: StateFlow<List<DeviceFolderSummary>> =
+        galleryRepository.observeDeviceFolders()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    public val albums: StateFlow<List<Pair<GalleryAlbumId, PhotxAlbumCardUiModel>>> =
+        combine(recentItems, deviceFolders) { items, folders ->
+            deriveAlbums(items, cameraFolder = resolveFolderForAlbum(GalleryAlbumId.CAMERA, folders))
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
     public val searchResults: StateFlow<List<GalleryMediaItem>> =
         combine(recentItems, localState) { items, state ->
             filterSearchItems(items, state.searchQuery)
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
 
-    public val deviceFolders: StateFlow<List<DeviceFolderSummary>> =
-        galleryRepository.observeDeviceFolders()
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
-
     public fun observeFolderMedia(folderId: String): Flow<List<GalleryMediaItem>> =
         galleryRepository.observeFolderMedia(folderId)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    public fun observeAlbumMedia(albumId: GalleryAlbumId): Flow<List<GalleryMediaItem>> =
+        if (albumId == GalleryAlbumId.CAMERA) {
+            deviceFolders
+                .map { resolveFolderForAlbum(albumId, it)?.folderId }
+                .distinctUntilChanged()
+                .flatMapLatest { id -> id?.let(::observeFolderMedia) ?: flowOf(emptyList()) }
+        } else {
+            recentItems.map { filterItemsForAlbum(it, albumId) }
+        }
 
     public val uiState: StateFlow<GalleryUiState> = combine(
         localState,

@@ -1,16 +1,26 @@
 package com.example.photx.core.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.dp
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.MediaPermissionState
 import com.example.photx.core.model.MediaType
@@ -47,6 +57,28 @@ class PhotxUiComponentsTest {
         assertEquals(PhotxDockDestination.BACKUP, selected)
         composeRule.onNodeWithText("Search").performClick()
         assertEquals(PhotxDockDestination.SEARCH, selected)
+    }
+
+    @Test
+    fun `given large title screen_when scrolled_then title scrolls under the bar and list padding clears it`() {
+        composeRule.setContent {
+            PhotxTheme {
+                val state = rememberLazyListState()
+                PhotxTitleScaffold(title = "Albums", scrolledPx = state::scrolledPx) { padding ->
+                    LazyColumn(state = state, contentPadding = padding, modifier = Modifier.fillMaxSize()) {
+                        item { PhotxLargeTitle(title = "Albums") }
+                        items(50) { Text("Row $it", modifier = Modifier.height(48.dp)) }
+                    }
+                }
+            }
+        }
+
+        // Only the large title is announced, not its hidden copy in the bar.
+        composeRule.onAllNodesWithText("Albums").assertCountEquals(1)
+        composeRule.onNodeWithText("Albums").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToIndex(40)
+        composeRule.onNodeWithText("Albums").assertDoesNotExist()
+        composeRule.onNodeWithText("Row 39").assertIsDisplayed()
     }
 
     @Test

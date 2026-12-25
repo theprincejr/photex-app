@@ -4,14 +4,10 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.ui.unit.IntOffset
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavGraphBuilder
@@ -19,6 +15,7 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
+import com.example.photx.core.designsystem.PhotxMotion
 import com.example.photx.feature.gallery.AlbumDetailRoute
 import com.example.photx.feature.gallery.BackupRoute
 import com.example.photx.feature.gallery.DeviceFoldersRoute
@@ -39,9 +36,6 @@ internal const val ARG_FOLDER_ID = "folderId"
 internal const val ROUTE_FOLDER_DETAIL = "folder/{$ARG_FOLDER_ID}"
 internal const val ROUTE_VIEWER = "viewer/{${MediaViewerViewModel.ARG_MEDIA_ID}}"
 
-internal const val TAB_FADE_MS = 180
-internal const val VIEWER_TRANSITION_MS = 200
-internal const val VIEWER_EXIT_MS = 150
 private const val PARALLAX_DIVISOR = 4
 private const val PARALLAX_MIN_ALPHA = 0.85f
 
@@ -49,32 +43,35 @@ internal fun albumDetailRoute(albumId: GalleryAlbumId): String = "album/${albumI
 internal fun folderDetailRoute(folderId: String): String = "folder/${Uri.encode(folderId)}"
 internal fun viewerRoute(mediaId: String): String = "viewer/${Uri.encode(mediaId)}"
 
-internal val iosPushSpring = spring<IntOffset>(dampingRatio = 0.92f, stiffness = Spring.StiffnessMedium)
+private val drillDownRoutes = setOf(ROUTE_ALBUM_DETAIL, ROUTE_FOLDER_DETAIL, ROUTE_DEVICE_FOLDERS)
 
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.iosDrillDownExit(): ExitTransition =
+/** True for screens that slide in over the one that opened them, unlike tabs, which cross-fade. */
+internal fun NavBackStackEntry.isDrillDown(): Boolean = destination.route in drillDownRoutes
+
+internal fun AnimatedContentTransitionScope<NavBackStackEntry>.iosDrillDownExit(): ExitTransition =
     if (targetState.destination.route == ROUTE_VIEWER) {
         ExitTransition.None
     } else {
-        slideOutHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } +
-            fadeOut(tween(TAB_FADE_MS), targetAlpha = PARALLAX_MIN_ALPHA)
+        slideOutHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } +
+            fadeOut(PhotxMotion.fade, targetAlpha = PARALLAX_MIN_ALPHA)
     }
 
-private fun AnimatedContentTransitionScope<NavBackStackEntry>.iosDrillDownPopEnter(): EnterTransition =
+internal fun AnimatedContentTransitionScope<NavBackStackEntry>.iosDrillDownPopEnter(): EnterTransition =
     if (initialState.destination.route == ROUTE_VIEWER) {
         EnterTransition.None
     } else {
-        slideInHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } +
-            fadeIn(tween(TAB_FADE_MS), initialAlpha = PARALLAX_MIN_ALPHA)
+        slideInHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } +
+            fadeIn(PhotxMotion.fade, initialAlpha = PARALLAX_MIN_ALPHA)
     }
 
 internal fun NavGraphBuilder.photxAlbumAndFolderDetailDestinations(navController: NavHostController) {
     composable(
         route = ROUTE_FOLDER_DETAIL,
         arguments = listOf(navArgument(ARG_FOLDER_ID) { type = NavType.StringType }),
-        enterTransition = { slideInHorizontally(iosPushSpring) { it } },
+        enterTransition = { slideInHorizontally(PhotxMotion.push) { it } },
         exitTransition = { iosDrillDownExit() },
         popEnterTransition = { iosDrillDownPopEnter() },
-        popExitTransition = { slideOutHorizontally(iosPushSpring) { it } }
+        popExitTransition = { slideOutHorizontally(PhotxMotion.push) { it } }
     ) { entry ->
         val folderId = Uri.decode(entry.arguments?.getString(ARG_FOLDER_ID).orEmpty())
         FolderDetailRoute(
@@ -86,10 +83,10 @@ internal fun NavGraphBuilder.photxAlbumAndFolderDetailDestinations(navController
     composable(
         route = ROUTE_ALBUM_DETAIL,
         arguments = listOf(navArgument(ARG_ALBUM_ID) { type = NavType.StringType }),
-        enterTransition = { slideInHorizontally(iosPushSpring) { it } },
+        enterTransition = { slideInHorizontally(PhotxMotion.push) { it } },
         exitTransition = { iosDrillDownExit() },
         popEnterTransition = { iosDrillDownPopEnter() },
-        popExitTransition = { slideOutHorizontally(iosPushSpring) { it } }
+        popExitTransition = { slideOutHorizontally(PhotxMotion.push) { it } }
     ) { entry ->
         val rawAlbumId = entry.arguments?.getString(ARG_ALBUM_ID)
         val albumId = GalleryAlbumId.entries.firstOrNull { it.name == rawAlbumId } ?: GalleryAlbumId.RECENTS
@@ -117,10 +114,10 @@ internal fun NavGraphBuilder.photxBackupAndSearchDestinations(navController: Nav
     }
     composable(
         route = ROUTE_DEVICE_FOLDERS,
-        enterTransition = { slideInHorizontally(iosPushSpring) { it } },
-        exitTransition = { slideOutHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } },
-        popEnterTransition = { slideInHorizontally(iosPushSpring) { -it / PARALLAX_DIVISOR } },
-        popExitTransition = { slideOutHorizontally(iosPushSpring) { it } }
+        enterTransition = { slideInHorizontally(PhotxMotion.push) { it } },
+        exitTransition = { slideOutHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } },
+        popEnterTransition = { slideInHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } },
+        popExitTransition = { slideOutHorizontally(PhotxMotion.push) { it } }
     ) {
         DeviceFoldersRoute(
             onBack = { navController.popBackStack() },
