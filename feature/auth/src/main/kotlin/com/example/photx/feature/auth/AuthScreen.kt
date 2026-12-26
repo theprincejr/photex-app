@@ -9,15 +9,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,6 +26,8 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.photx.core.ui.PhotxPillButton
+import com.example.photx.core.ui.PhotxTextAction
 
 /**
  * Hilt-connected route entry point for [AuthScreen].
@@ -73,7 +72,7 @@ public fun AuthScreen(
     ) {
         Text(
             text = stringResource(R.string.auth_title),
-            style = MaterialTheme.typography.headlineMedium
+            style = MaterialTheme.typography.displaySmall
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
@@ -95,9 +94,7 @@ public fun AuthScreen(
 
         if (onBrowseOffline != null && uiState.step != AuthStep.AUTHENTICATED) {
             Spacer(modifier = Modifier.height(16.dp))
-            TextButton(onClick = onBrowseOffline) {
-                Text(text = "Browse Local Photos")
-            }
+            PhotxTextAction(text = "Browse Local Photos", onClick = onBrowseOffline)
         }
     }
 }
@@ -139,18 +136,18 @@ private fun PhoneStep(uiState: AuthUiState, onEvent: (AuthUiEvent) -> Unit) {
         label = { Text(stringResource(R.string.auth_phone_label)) },
         placeholder = { Text(stringResource(R.string.auth_phone_placeholder)) },
         singleLine = true,
+        shape = MaterialTheme.shapes.medium,
         enabled = !uiState.isSubmitting,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(modifier = Modifier.height(16.dp))
-    Button(
+    PhotxPillButton(
+        text = stringResource(R.string.auth_send_code),
         onClick = { onEvent(AuthUiEvent.SubmitPhoneNumber) },
         enabled = !uiState.isSubmitting,
         modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(stringResource(R.string.auth_send_code))
-    }
+    )
 }
 
 @Composable
@@ -168,18 +165,18 @@ private fun CodeStep(uiState: AuthUiState, onEvent: (AuthUiEvent) -> Unit) {
         onValueChange = { onEvent(AuthUiEvent.CodeChanged(it)) },
         label = { Text(stringResource(R.string.auth_code_label)) },
         singleLine = true,
+        shape = MaterialTheme.shapes.medium,
         enabled = !uiState.isSubmitting,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(modifier = Modifier.height(16.dp))
-    Button(
+    PhotxPillButton(
+        text = stringResource(R.string.auth_verify_code),
         onClick = { onEvent(AuthUiEvent.SubmitCode) },
         enabled = !uiState.isSubmitting,
         modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(stringResource(R.string.auth_verify_code))
-    }
+    )
 }
 
 @Composable
@@ -197,19 +194,19 @@ private fun PasswordStep(uiState: AuthUiState, onEvent: (AuthUiEvent) -> Unit) {
         onValueChange = { onEvent(AuthUiEvent.PasswordChanged(it)) },
         label = { Text(stringResource(R.string.auth_password_label)) },
         singleLine = true,
+        shape = MaterialTheme.shapes.medium,
         enabled = !uiState.isSubmitting,
         visualTransformation = PasswordVisualTransformation(),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
         modifier = Modifier.fillMaxWidth()
     )
     Spacer(modifier = Modifier.height(16.dp))
-    Button(
+    PhotxPillButton(
+        text = stringResource(R.string.auth_verify_password),
         onClick = { onEvent(AuthUiEvent.SubmitPassword) },
         enabled = !uiState.isSubmitting,
         modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(stringResource(R.string.auth_verify_password))
-    }
+    )
 }
 
 @Composable
@@ -226,13 +223,14 @@ private fun AuthenticatedStep(uiState: AuthUiState, onEvent: (AuthUiEvent) -> Un
         )
     }
     Spacer(modifier = Modifier.height(16.dp))
-    OutlinedButton(
+    PhotxPillButton(
+        text = stringResource(R.string.auth_sign_out),
         onClick = { onEvent(AuthUiEvent.LogOut) },
         enabled = !uiState.isSubmitting,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.primary,
         modifier = Modifier.fillMaxWidth()
-    ) {
-        Text(stringResource(R.string.auth_sign_out))
-    }
+    )
 }
 
 @Composable
@@ -244,9 +242,11 @@ private fun StatusRetryStep(message: String, onRetry: () -> Unit) {
         )
         Spacer(modifier = Modifier.height(16.dp))
     }
-    Button(onClick = onRetry, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.auth_retry))
-    }
+    PhotxPillButton(
+        text = stringResource(R.string.auth_retry),
+        onClick = onRetry,
+        modifier = Modifier.fillMaxWidth()
+    )
 }
 
 @Composable
@@ -270,9 +270,11 @@ private fun AuthErrorBanner(message: String, onDismiss: () -> Unit) {
                 color = MaterialTheme.colorScheme.onErrorContainer,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.auth_dismiss))
-            }
+            PhotxTextAction(
+                text = stringResource(R.string.auth_dismiss),
+                onClick = onDismiss,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
         }
     }
 }

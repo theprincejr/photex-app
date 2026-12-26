@@ -3,28 +3,31 @@ package com.example.photx.feature.viewer
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,14 +35,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import com.example.photx.core.designsystem.PhotxPalette
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
+import com.example.photx.core.ui.PhotxAlert
+import com.example.photx.core.ui.PhotxBackdropState
+import com.example.photx.core.ui.photxBackdropBlur
 import java.io.File
+
+private val TOOLBAR_HEIGHT = 56.dp
+private val TOOLBAR_ICON_SIZE = 24.dp
+private const val DISABLED_ALPHA = 0.4f
 
 @Composable
 internal fun ViewerBottomActionBar(
@@ -52,7 +68,9 @@ internal fun ViewerBottomActionBar(
     onBackupItem: () -> Unit,
     onFreeUpItem: () -> Unit,
     onLoadFullRes: () -> Unit,
-    onRestoreToDevice: () -> Unit
+    onRestoreToDevice: () -> Unit,
+    onOpenInfo: () -> Unit,
+    backdrop: PhotxBackdropState?
 ) {
     val context = LocalContext.current
     val spacing = PhotxTheme.spacing
@@ -71,31 +89,37 @@ internal fun ViewerBottomActionBar(
         cloudOriginalState is CloudOriginalUiState.Idle &&
         restoreState !is CloudRestoreUiState.Restoring
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(spacing.md),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Column(modifier = Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         if (notice != null) {
             ActionNoticePill(notice = notice)
-            Spacer(modifier = Modifier.height(spacing.sm))
         } else if (showLoadFullRes) {
             LoadFullResPill(sizeBytes = item.sizeBytes, onClick = onLoadFullRes)
-            Spacer(modifier = Modifier.height(spacing.sm))
         }
+        Spacer(modifier = Modifier.height(spacing.sm))
 
-        Surface(shape = CircleShape, color = PhotxTheme.glass.scrimContainer) {
-            ViewerBottomActionRow(
-                item = item,
+        ViewerToolbar(backdrop = backdrop) {
+            ViewerToolbarAction(
+                label = "Share",
+                icon = Icons.Rounded.IosShare,
+                enabled = canShare,
+                onClick = { shareMediaItem(context, item, cloudOriginalState) },
+                modifier = Modifier.weight(1f)
+            )
+            ViewerPrimarySyncButton(
+                syncState = item.syncState,
                 restoreState = restoreState,
                 isVerifyingFreeUp = isVerifyingFreeUp,
-                canShare = canShare,
-                onShare = { shareMediaItem(context, item, cloudOriginalState) },
                 onBackupItem = onBackupItem,
                 onRequestFreeUp = { showFreeUpConfirm = true },
-                onRestoreToDevice = onRestoreToDevice
+                onRestoreToDevice = onRestoreToDevice,
+                modifier = Modifier.weight(1f)
+            )
+            ViewerToolbarAction(
+                label = "Info",
+                icon = Icons.Rounded.Info,
+                contentDescription = "Media info",
+                onClick = onOpenInfo,
+                modifier = Modifier.weight(1f)
             )
         }
     }
@@ -113,47 +137,18 @@ internal fun ViewerBottomActionBar(
 }
 
 @Composable
-private fun ViewerBottomActionRow(
-    item: GalleryMediaItem,
-    restoreState: CloudRestoreUiState,
-    isVerifyingFreeUp: Boolean,
-    canShare: Boolean,
-    onShare: () -> Unit,
-    onBackupItem: () -> Unit,
-    onRequestFreeUp: () -> Unit,
-    onRestoreToDevice: () -> Unit
-) {
-    val spacing = PhotxTheme.spacing
-    Row(
-        modifier = Modifier.padding(horizontal = spacing.sm, vertical = spacing.xs),
-        horizontalArrangement = Arrangement.spacedBy(spacing.sm),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ViewerShareButton(enabled = canShare, onClick = onShare)
-        ViewerPrimarySyncButton(
-            syncState = item.syncState,
-            restoreState = restoreState,
-            isVerifyingFreeUp = isVerifyingFreeUp,
-            onBackupItem = onBackupItem,
-            onRequestFreeUp = onRequestFreeUp,
-            onRestoreToDevice = onRestoreToDevice
-        )
-    }
-}
-
-@Composable
 private fun LoadFullResPill(sizeBytes: Long, onClick: () -> Unit) {
     val spacing = PhotxTheme.spacing
     val sizeSuffix = if (sizeBytes > 0L) " (${formatBytes(sizeBytes)})" else ""
     Surface(
-        onClick = onClick,
+        modifier = Modifier.clickable(role = Role.Button, onClick = onClick),
         shape = CircleShape,
         color = PhotxTheme.glass.scrimContainer
     ) {
         Text(
             text = "Load Full Res$sizeSuffix",
             style = PhotxTheme.typography.labelMedium,
-            color = PhotxTheme.colorScheme.primary,
+            color = PhotxTheme.glass.onScrim,
             modifier = Modifier.padding(horizontal = spacing.md, vertical = spacing.xs)
         )
     }
@@ -173,15 +168,56 @@ private fun ActionNoticePill(notice: String) {
 }
 
 @Composable
-private fun ViewerShareButton(enabled: Boolean, onClick: () -> Unit) {
-    val spacing = PhotxTheme.spacing
-    val tint = if (enabled) PhotxTheme.glass.onScrim else PhotxTheme.glass.onScrim.copy(alpha = 0.4f)
-    TextButton(onClick = onClick, enabled = enabled) {
-        Icon(imageVector = Icons.Rounded.Share, contentDescription = "Share", tint = tint)
-        Spacer(modifier = Modifier.padding(horizontal = spacing.xxs))
-        Text(text = "Share", style = PhotxTheme.typography.labelLarge, color = tint)
+private fun ViewerToolbar(backdrop: PhotxBackdropState?, content: @Composable RowScope.() -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .viewerBarBackground(backdrop)
+            .navigationBarsPadding()
+            .padding(horizontal = PhotxTheme.spacing.md),
+        verticalAlignment = Alignment.CenterVertically,
+        content = content
+    )
+}
+
+/** Icon with a small caption, spaced evenly along the viewer's bottom toolbar. */
+@Composable
+private fun ViewerToolbarAction(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = PhotxTheme.glass.onScrim,
+    contentDescription: String? = null
+) {
+    Column(
+        modifier = modifier
+            .alpha(if (enabled) 1f else DISABLED_ALPHA)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = TOOLBAR_HEIGHT),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier.size(TOOLBAR_ICON_SIZE)
+        )
+        Spacer(modifier = Modifier.height(PhotxTheme.spacing.xxs))
+        Text(text = label, style = PhotxTheme.typography.labelSmall, color = tint, maxLines = 1)
     }
 }
+
+/** Frosted dark fill for the viewer's bars. Without a [backdrop], as over video, it is a flat dark tint. */
+@Composable
+internal fun Modifier.viewerBarBackground(backdrop: PhotxBackdropState?): Modifier = photxBackdropBlur(
+    state = backdrop,
+    shape = RectangleShape,
+    tint = PhotxTheme.glass.scrimContainer,
+    fallback = PhotxTheme.glass.scrimContainer
+)
 
 @Composable
 private fun ViewerPrimarySyncButton(
@@ -190,31 +226,24 @@ private fun ViewerPrimarySyncButton(
     isVerifyingFreeUp: Boolean,
     onBackupItem: () -> Unit,
     onRequestFreeUp: () -> Unit,
-    onRestoreToDevice: () -> Unit
+    onRestoreToDevice: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val syncColors = PhotxTheme.syncColors
-    val colors = PhotxTheme.colorScheme
-    val spacing = PhotxTheme.spacing
     val spec = resolvePrimaryButtonSpec(syncState, restoreState, isVerifyingFreeUp) ?: return
 
-    Button(
+    ViewerToolbarAction(
+        label = spec.label,
+        icon = spec.icon,
         onClick = when (syncState) {
             SyncState.LOCAL_ONLY, SyncState.FAILED -> onBackupItem
             SyncState.SYNCED -> onRequestFreeUp
             SyncState.CLOUD_ONLY -> onRestoreToDevice
             SyncState.QUEUED, SyncState.UPLOADING -> ({})
         },
+        modifier = modifier,
         enabled = spec.enabled,
-        shape = CircleShape,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = if (spec.isError) colors.errorContainer else syncColors.ctaContainer,
-            contentColor = if (spec.isError) colors.onErrorContainer else syncColors.onCtaContainer
-        )
-    ) {
-        Icon(imageVector = spec.icon, contentDescription = null)
-        Spacer(modifier = Modifier.padding(horizontal = spacing.xxs))
-        Text(text = spec.label, style = PhotxTheme.typography.labelLarge)
-    }
+        tint = if (spec.isError) PhotxPalette.DarkError else PhotxTheme.glass.onScrim
+    )
 }
 
 private data class PrimaryButtonSpec(
@@ -269,21 +298,13 @@ private fun resolveActionNotice(
 
 @Composable
 private fun ViewerFreeUpConfirmDialog(fileName: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Remove local copy?") },
-        text = {
-            Text(
-                "PhotX will verify $fileName in Telegram Saved Messages before removing the local copy. " +
-                    "You can restore it anytime."
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) { Text("Free Up") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        }
+    PhotxAlert(
+        title = "Remove local copy?",
+        message = "PhotX will verify $fileName in Telegram Saved Messages before removing the local copy. " +
+            "You can restore it anytime.",
+        confirmLabel = "Free Up",
+        onConfirm = onConfirm,
+        onDismiss = onDismiss
     )
 }
 

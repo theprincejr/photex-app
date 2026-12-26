@@ -86,6 +86,32 @@ class PhotxDesignSystemTokensTest {
         assertEquals(16, graphicAssertionCount)
     }
 
+    @Test
+    fun `given blurred dock and top bar tints_when layered over photos_then text and icons pass contrast`() {
+        listOf(
+            Triple("dark", PhotxDarkColorScheme, PhotxDarkGlassTokens),
+            Triple("light", PhotxLightColorScheme, PhotxLightGlassTokens)
+        ).forEach { (theme, scheme, glass) ->
+            listOf(Color.Black, Color.White).forEach { photo ->
+                val dock = glass.dockBlurTint.compositeOver(photo)
+                val activeTab = glass.activeTabContainer.compositeOver(dock)
+                val bar = glass.barBlurTint.compositeOver(photo)
+                assertContrastAtLeast("$theme dock label", scheme.onSurface.copy(alpha = 0.8f), dock)
+                assertContrastAtLeast("$theme active label", scheme.onSurface, activeTab)
+                assertContrastAtLeast("$theme active icon", scheme.primary, activeTab, UI_COMPONENT_CONTRAST_MIN)
+                assertContrastAtLeast("$theme bar title", scheme.onBackground, bar)
+                assertContrastAtLeast("$theme bar action", scheme.primary, bar)
+            }
+        }
+    }
+
+    @Test
+    fun `given pressed elements_when scaling_then large ones shrink less and unmeasured ones not at all`() {
+        assertEquals(0.99f, pressedScale(widthPx = 1000f, shrinkPx = 10f), 0.001f)
+        assertEquals(0.92f, pressedScale(widthPx = 48f, shrinkPx = 10f), 0.001f)
+        assertEquals(1f, pressedScale(widthPx = 0f, shrinkPx = 10f), 0f)
+    }
+
     private fun verifyGlassTextContrast(
         prefix: String,
         scheme: ColorScheme,

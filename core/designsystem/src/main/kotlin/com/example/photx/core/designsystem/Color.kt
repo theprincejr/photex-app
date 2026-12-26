@@ -74,9 +74,15 @@ public object PhotxPalette {
 
     // Translucent dock and viewer scrim tokens
     public val DarkDockContainer: Color = Color(0xE6181224)
+    public val DarkDockBlurTint: Color = Color(0xD6181224)
+    public val DarkBarBlurTint: Color = Color(0xCC000000)
+    public val DarkBarSolid: Color = Color(0xF5000000)
     public val DarkDockBorder: Color = Color(0x33D8B4FE)
     public val DarkDockActiveTab: Color = Color(0x2EC77DFF)
     public val LightDockContainer: Color = Color(0xE6FFFFFF)
+    public val LightDockBlurTint: Color = Color(0xD6FFFFFF)
+    public val LightBarBlurTint: Color = Color(0xD6FFFFFF)
+    public val LightBarSolid: Color = Color(0xF5FFFFFF)
     public val LightDockBorder: Color = Color(0xFFE2DAE9)
     public val LightDockActiveTab: Color = Color(0x218228C8)
     public val ViewerScrimContainer: Color = Color(0xA6000000)
@@ -269,11 +275,17 @@ public val PhotxLightSyncColors: PhotxSyncColors = PhotxSyncColors(
 )
 
 /**
- * Translucent surface tokens for the floating unified pill dock and media-viewer overlays.
+ * Translucent surface tokens for the floating unified pill dock, top bars, and media-viewer overlays.
+ *
+ * The `BlurTint` colours sit on top of a live blur of the content behind them. [dockContainer] and
+ * [barSolid] are the less transparent stand-ins for devices that cannot blur.
  */
 @Immutable
 public data class PhotxGlassTokens(
     public val dockContainer: Color,
+    public val dockBlurTint: Color,
+    public val barBlurTint: Color,
+    public val barSolid: Color,
     public val dockBorder: Color,
     public val activeTabContainer: Color,
     public val scrimContainer: Color,
@@ -282,6 +294,9 @@ public data class PhotxGlassTokens(
 
 public val PhotxDarkGlassTokens: PhotxGlassTokens = PhotxGlassTokens(
     dockContainer = PhotxPalette.DarkDockContainer,
+    dockBlurTint = PhotxPalette.DarkDockBlurTint,
+    barBlurTint = PhotxPalette.DarkBarBlurTint,
+    barSolid = PhotxPalette.DarkBarSolid,
     dockBorder = PhotxPalette.DarkDockBorder,
     activeTabContainer = PhotxPalette.DarkDockActiveTab,
     scrimContainer = PhotxPalette.ViewerScrimContainer,
@@ -290,6 +305,9 @@ public val PhotxDarkGlassTokens: PhotxGlassTokens = PhotxGlassTokens(
 
 public val PhotxLightGlassTokens: PhotxGlassTokens = PhotxGlassTokens(
     dockContainer = PhotxPalette.LightDockContainer,
+    dockBlurTint = PhotxPalette.LightDockBlurTint,
+    barBlurTint = PhotxPalette.LightBarBlurTint,
+    barSolid = PhotxPalette.LightBarSolid,
     dockBorder = PhotxPalette.LightDockBorder,
     activeTabContainer = PhotxPalette.LightDockActiveTab,
     scrimContainer = PhotxPalette.ViewerScrimContainer,

@@ -7,12 +7,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -65,16 +62,12 @@ public fun PhotxErrorState(
                 color = colors.onErrorContainer
             )
             Spacer(modifier = Modifier.height(spacing.md))
-            Button(
+            PhotxPillButton(
+                text = retryLabel,
                 onClick = onRetry,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.error,
-                    contentColor = colors.onError
-                )
-            ) {
-                Text(text = retryLabel, style = PhotxTheme.typography.labelLarge)
-            }
+                containerColor = colors.error,
+                contentColor = colors.onError
+            )
         }
     }
 }

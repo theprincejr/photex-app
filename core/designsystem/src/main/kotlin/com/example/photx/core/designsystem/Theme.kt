@@ -1,5 +1,6 @@
 package com.example.photx.core.designsystem
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -28,9 +29,11 @@ public fun PhotxTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Comp
         MaterialTheme(
             colorScheme = colorScheme,
             typography = PhotxTypography,
-            shapes = PhotxShapes,
-            content = content
-        )
+            shapes = PhotxShapes
+        ) {
+            // MaterialTheme installs its ripple as the default indication, so this must sit inside it.
+            CompositionLocalProvider(LocalIndication provides PhotxPressIndication, content = content)
+        }
     }
 }
 

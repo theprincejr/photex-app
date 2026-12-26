@@ -16,8 +16,6 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -30,26 +28,15 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,13 +63,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Precision
+import com.example.photx.core.designsystem.PhotxMotion
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
+import com.example.photx.core.ui.PhotxBackAction
+import com.example.photx.core.ui.PhotxBackdropState
 import com.example.photx.core.ui.PhotxBadgeDisplayMode
+import com.example.photx.core.ui.PhotxBottomSheet
 import com.example.photx.core.ui.PhotxEmptyState
+import com.example.photx.core.ui.PhotxListDivider
+import com.example.photx.core.ui.PhotxListRow
+import com.example.photx.core.ui.PhotxListSection
+import com.example.photx.core.ui.PhotxPillButton
 import com.example.photx.core.ui.PhotxSyncStatusBadge
+import com.example.photx.core.ui.photxBackdropSource
+import com.example.photx.core.ui.rememberPhotxBackdropState
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -103,10 +100,8 @@ private const val DRAG_HIDE_CONTROLS_THRESHOLD_PX = 12f
 private const val SHA256_PREVIEW_CHARS = 16
 private const val BYTES_PER_KB = 1024.0
 private const val BYTES_PER_MB = BYTES_PER_KB * BYTES_PER_KB
-private val VIEWER_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern(
-    "MMM d, yyyy · h:mm a",
-    Locale.getDefault()
-)
+private val VIEWER_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.getDefault())
+private val VIEWER_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault())
 
 /**
  * Full-screen Hilt-connected media viewer with swipe, zoom, video playback, and metadata sheet.
@@ -328,6 +323,10 @@ private fun ViewerPagerContent(
         }
     }
 
+    val barBackdrop = rememberPhotxBackdropState()
+    // Video plays on its own surface, which the blur cannot capture.
+    val canBlur = currentItem.mediaType == MediaType.IMAGE
+
     Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = backdropAlpha))) {
         ViewerDismissiblePager(
             pagerState = pagerState,
@@ -335,16 +334,14 @@ private fun ViewerPagerContent(
             cloudOriginalStates = uiState.cloudOriginalStates,
             dragOffsetY = dragOffsetY.value,
             dragScale = dragScale,
+            modifier = Modifier.photxBackdropSource(barBackdrop, enabled = canBlur),
             onDragDelta = { delta -> dragScope.launch { dragOffsetY.snapTo(dragOffsetY.value + delta) } },
             onDragRelease = {
                 if (abs(dragOffsetY.value) >= dismissThresholdPx) {
                     onBack()
                 } else {
                     dragScope.launch {
-                        dragOffsetY.animateTo(
-                            0f,
-                            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
-                        )
+                        dragOffsetY.animateTo(0f, PhotxMotion.snappy)
                     }
                 }
             },
@@ -355,6 +352,7 @@ private fun ViewerPagerContent(
             uiState = uiState,
             currentItem = currentItem,
             controlsVisible = controlsVisible,
+            backdrop = barBackdrop.takeIf { canBlur },
             showInfoSheet = showInfoSheet,
             onShowInfoChange = onShowInfoChange,
             onBackupItem = onBackupItem,
@@ -372,6 +370,7 @@ private fun BoxScope.ViewerOverlayBars(
     uiState: MediaViewerUiState,
     currentItem: GalleryMediaItem,
     controlsVisible: Boolean,
+    backdrop: PhotxBackdropState?,
     showInfoSheet: Boolean,
     onShowInfoChange: (Boolean) -> Unit,
     onBackupItem: (String) -> Unit,
@@ -384,14 +383,14 @@ private fun BoxScope.ViewerOverlayBars(
     val currentRestoreState = uiState.restoreStates[currentItem.id] ?: CloudRestoreUiState.Idle
     AnimatedVisibility(
         visible = controlsVisible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(PhotxMotion.fade),
+        exit = fadeOut(PhotxMotion.fade),
         modifier = Modifier.align(Alignment.TopCenter)
-    ) { ViewerTopBar(item = currentItem, onBack = onBack, onOpenInfo = { onShowInfoChange(true) }) }
+    ) { ViewerTopBar(item = currentItem, backdrop = backdrop, onBack = onBack) }
     AnimatedVisibility(
         visible = controlsVisible,
-        enter = fadeIn(),
-        exit = fadeOut(),
+        enter = fadeIn(PhotxMotion.fade),
+        exit = fadeOut(PhotxMotion.fade),
         modifier = Modifier.align(Alignment.BottomCenter)
     ) {
         ViewerBottomActionBar(
@@ -404,14 +403,13 @@ private fun BoxScope.ViewerOverlayBars(
             onBackupItem = { onBackupItem(currentItem.id) },
             onFreeUpItem = { onFreeUpItem(currentItem.id) },
             onLoadFullRes = { onEnsureCloudOriginal(currentItem.id) },
-            onRestoreToDevice = { onRestoreToDevice(currentItem.id) }
+            onRestoreToDevice = { onRestoreToDevice(currentItem.id) },
+            onOpenInfo = { onShowInfoChange(true) },
+            backdrop = backdrop
         )
     }
     if (showInfoSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { onShowInfoChange(false) },
-            containerColor = PhotxTheme.colorScheme.surface
-        ) { MetadataInfoSheet(item = currentItem) }
+        PhotxBottomSheet(onDismiss = { onShowInfoChange(false) }) { MetadataInfoSheet(item = currentItem) }
     }
 }
 
@@ -425,7 +423,8 @@ private fun ViewerDismissiblePager(
     onDragDelta: (Float) -> Unit,
     onDragRelease: () -> Unit,
     onTap: () -> Unit,
-    onRetryCloudOriginal: (String) -> Unit
+    onRetryCloudOriginal: (String) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val currentId = items[pagerState.currentPage].id
     val dragModifier = if (dragOffsetY != 0f) {
@@ -440,7 +439,7 @@ private fun ViewerDismissiblePager(
     HorizontalPager(
         state = pagerState,
         beyondViewportPageCount = 1,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .then(dragModifier)
             .verticalDragToDismiss(key = currentId, onDelta = onDragDelta, onRelease = onDragRelease)
@@ -654,9 +653,7 @@ private fun DecodeErrorOverlay(message: String, onRetry: () -> Unit) {
         ) {
             Text(text = "Image decoding failed", style = PhotxTheme.typography.titleSmall, color = glass.onScrim)
             Text(text = message, style = PhotxTheme.typography.bodySmall, color = glass.onScrim)
-            Button(onClick = onRetry, shape = CircleShape) {
-                Text(text = "Retry")
-            }
+            PhotxPillButton(text = "Retry", onClick = onRetry)
         }
     }
 }
@@ -727,9 +724,7 @@ private fun CloudOriginalStatusOverlay(cloudOriginalState: CloudOriginalUiState,
                         style = PhotxTheme.typography.bodySmall,
                         color = glass.onScrim
                     )
-                    Button(onClick = onRetry, shape = CircleShape) {
-                        Text(text = "Retry")
-                    }
+                    PhotxPillButton(text = "Retry", onClick = onRetry)
                 }
 
                 is CloudOriginalUiState.Ready -> Unit
@@ -786,44 +781,35 @@ private fun VideoPlayerPage(item: GalleryMediaItem, isCurrentPage: Boolean) {
 }
 
 @Composable
-private fun ViewerTopBar(item: GalleryMediaItem, onBack: () -> Unit, onOpenInfo: () -> Unit) {
+private fun ViewerTopBar(item: GalleryMediaItem, backdrop: PhotxBackdropState?, onBack: () -> Unit) {
     val glass = PhotxTheme.glass
     val spacing = PhotxTheme.spacing
-    val formattedDate = remember(item.takenAt) {
-        VIEWER_DATE_FORMATTER.format(Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault()))
+    val (date, time) = remember(item.takenAt) {
+        val takenAt = Instant.ofEpochMilli(item.takenAt).atZone(ZoneId.systemDefault())
+        VIEWER_DATE_FORMATTER.format(takenAt) to VIEWER_TIME_FORMATTER.format(takenAt)
     }
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .background(glass.scrimContainer)
+            .viewerBarBackground(backdrop)
             .statusBarsPadding()
-            .padding(horizontal = spacing.xs, vertical = spacing.xs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+            .padding(horizontal = spacing.xs, vertical = spacing.xxs)
     ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
-                tint = glass.onScrim
-            )
-        }
-        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.weight(1f)) {
-            Text(text = formattedDate, style = PhotxTheme.typography.titleSmall, color = glass.onScrim)
-            Spacer(modifier = Modifier.height(spacing.xxs))
-            PhotxSyncStatusBadge(
-                syncState = item.syncState,
-                displayMode = PhotxBadgeDisplayMode.ALL,
-                showLabel = true
-            )
-        }
-        IconButton(onClick = onOpenInfo) {
-            Icon(
-                imageVector = Icons.Rounded.Info,
-                contentDescription = "Media info",
-                tint = glass.onScrim
-            )
+        PhotxBackAction(onClick = onBack, tint = glass.onScrim, modifier = Modifier.align(Alignment.CenterStart))
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.align(Alignment.Center)) {
+            Text(text = date, style = PhotxTheme.typography.titleMedium, color = glass.onScrim)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(spacing.sm)
+            ) {
+                Text(text = time, style = PhotxTheme.typography.bodySmall, color = glass.onScrim)
+                PhotxSyncStatusBadge(
+                    syncState = item.syncState,
+                    displayMode = PhotxBadgeDisplayMode.ALL,
+                    showLabel = true
+                )
+            }
         }
     }
 }
@@ -848,17 +834,16 @@ internal fun buildRestoreNotice(cloudOriginalState: CloudOriginalUiState, restor
 
 @Composable
 private fun MetadataInfoSheet(item: GalleryMediaItem) {
-    val colors = PhotxTheme.colorScheme
     val spacing = PhotxTheme.spacing
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = spacing.lg, vertical = spacing.md),
-        verticalArrangement = Arrangement.spacedBy(spacing.sm)
-    ) {
-        Text(text = item.fileName, style = PhotxTheme.typography.titleLarge, color = colors.onSurface)
-        MetadataRow(label = "Type", value = item.mimeType)
+    Text(
+        text = item.fileName,
+        style = PhotxTheme.typography.titleLarge,
+        color = PhotxTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(start = spacing.md, bottom = spacing.md)
+    )
+    PhotxListSection {
+        MetadataRow(label = "Type", value = item.mimeType, showDivider = false)
         MetadataRow(label = "Resolution", value = "${item.width} × ${item.height}")
         MetadataRow(label = "Size", value = if (item.sizeBytes > 0L) formatBytes(item.sizeBytes) else "Unknown")
         MetadataRow(label = "Sync State", value = item.syncState.name)
@@ -866,17 +851,13 @@ private fun MetadataInfoSheet(item: GalleryMediaItem) {
             label = "SHA-256",
             value = item.sha256?.take(SHA256_PREVIEW_CHARS)?.plus("…") ?: "Pending Phase 3"
         )
-        Spacer(modifier = Modifier.height(spacing.md))
     }
 }
 
 @Composable
-private fun MetadataRow(label: String, value: String) {
-    val colors = PhotxTheme.colorScheme
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(text = label, style = PhotxTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-        Text(text = value, style = PhotxTheme.typography.bodyMedium, color = colors.onSurface)
-    }
+private fun MetadataRow(label: String, value: String, showDivider: Boolean = true) {
+    if (showDivider) PhotxListDivider()
+    PhotxListRow(title = label, value = value)
 }
 
 internal fun formatBytes(bytes: Long): String = when {

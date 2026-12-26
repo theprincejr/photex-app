@@ -7,17 +7,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,13 +80,7 @@ private fun PartialAccessBanner(
                 color = colors.onSurface,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(onClick = onManageSelection) {
-                Text(
-                    text = "Manage",
-                    style = PhotxTheme.typography.labelLarge,
-                    color = colors.primary
-                )
-            }
+            PhotxTextAction(text = "Manage", onClick = onManageSelection)
         }
     }
 }
@@ -103,7 +92,6 @@ private fun DeniedAccessCard(
     modifier: Modifier = Modifier
 ) {
     val colors = PhotxTheme.colorScheme
-    val syncColors = PhotxTheme.syncColors
     val spacing = PhotxTheme.spacing
 
     Surface(
@@ -137,19 +125,16 @@ private fun DeniedAccessCard(
             )
             Spacer(modifier = Modifier.height(spacing.md))
             Row(horizontalArrangement = Arrangement.spacedBy(spacing.sm)) {
-                Button(
-                    onClick = onRequestFullAccess,
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = syncColors.ctaContainer,
-                        contentColor = syncColors.onCtaContainer
-                    )
-                ) {
-                    Text(text = "Allow Full Access", style = PhotxTheme.typography.labelLarge)
-                }
-                OutlinedButton(onClick = onManageSelection, shape = CircleShape) {
-                    Text(text = "Select Photos", style = PhotxTheme.typography.labelLarge)
-                }
+                PhotxPillButton(
+                    text = "Allow Full Access",
+                    onClick = onRequestFullAccess
+                )
+                PhotxPillButton(
+                    text = "Select Photos",
+                    onClick = onManageSelection,
+                    containerColor = colors.surfaceContainerHigh,
+                    contentColor = colors.primary
+                )
             }
         }
     }

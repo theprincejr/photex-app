@@ -5,3 +5,7 @@ plugins {
 android {
     namespace = "com.example.photx.feature.auth"
 }
+
+dependencies {
+    implementation(projects.core.ui)
+}

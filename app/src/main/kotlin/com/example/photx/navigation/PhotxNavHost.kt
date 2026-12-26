@@ -3,16 +3,20 @@ package com.example.photx.navigation
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavGraphBuilder
@@ -23,8 +27,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.photx.core.designsystem.PhotxMotion
 import com.example.photx.core.ui.PhotxDockDestination
 import com.example.photx.core.ui.PhotxNavigationDock
+import com.example.photx.core.ui.photxBackdropSource
+import com.example.photx.core.ui.rememberPhotxBackdropState
 import com.example.photx.feature.auth.AuthRoute
 import com.example.photx.feature.gallery.AlbumsRoute
 import com.example.photx.feature.gallery.PhotosRoute
@@ -44,33 +51,41 @@ public fun PhotxAppShell(isDarkTheme: Boolean, onToggleTheme: () -> Unit, modifi
     val currentRoute = backStackEntry?.destination?.route
     val currentDockDestination = currentRoute.toDockDestinationOrNull()
 
+    // Remembers the last tab, so the dock still has something to show while it slides away.
+    var lastDockDestination by remember { mutableStateOf(PhotxDockDestination.PHOTOS) }
+    LaunchedEffect(currentDockDestination) {
+        currentDockDestination?.let { lastDockDestination = it }
+    }
+    val backdrop = rememberPhotxBackdropState()
+
     Box(modifier = modifier.fillMaxSize()) {
-        PhotxNavGraph(
-            navController = navController,
-            isDarkTheme = isDarkTheme,
-            onToggleTheme = onToggleTheme
-        )
+        Box(modifier = Modifier.photxBackdropSource(backdrop, enabled = currentDockDestination != null)) {
+            PhotxNavGraph(
+                navController = navController,
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = onToggleTheme
+            )
+        }
         AnimatedVisibility(
             visible = currentDockDestination != null,
-            enter = fadeIn(tween(TAB_FADE_MS)),
-            exit = fadeOut(tween(VIEWER_EXIT_MS)),
+            enter = slideInVertically(PhotxMotion.push) { it } + fadeIn(PhotxMotion.fade),
+            exit = slideOutVertically(PhotxMotion.push) { it } + fadeOut(PhotxMotion.fade),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            currentDockDestination?.let { selected ->
-                PhotxNavigationDock(
-                    selectedDestination = selected,
-                    onSelectDestination = { destination ->
-                        val targetRoute = destination.toRoute()
-                        if (targetRoute != currentRoute) {
-                            navController.navigate(targetRoute) {
-                                popUpTo(ROUTE_PHOTOS) { saveState = true }
-                                launchSingleTop = true
-                                restoreState = true
-                            }
+            PhotxNavigationDock(
+                selectedDestination = currentDockDestination ?: lastDockDestination,
+                onSelectDestination = { destination ->
+                    val targetRoute = destination.toRoute()
+                    if (targetRoute != currentRoute) {
+                        navController.navigate(targetRoute) {
+                            popUpTo(ROUTE_PHOTOS) { saveState = true }
+                            launchSingleTop = true
+                            restoreState = true
                         }
                     }
-                )
-            }
+                },
+                backdrop = backdrop
+            )
         }
     }
 }
@@ -81,22 +96,22 @@ private fun PhotxNavGraph(navController: NavHostController, isDarkTheme: Boolean
         navController = navController,
         startDestination = ROUTE_AUTH,
         modifier = Modifier.fillMaxSize(),
-        enterTransition = { fadeIn(tween(TAB_FADE_MS)) },
+        enterTransition = { fadeIn(PhotxMotion.fade) },
         exitTransition = {
-            if (targetState.destination.route == ROUTE_VIEWER) {
-                ExitTransition.None
-            } else {
-                fadeOut(tween(TAB_FADE_MS))
+            when {
+                targetState.destination.route == ROUTE_VIEWER -> ExitTransition.None
+                targetState.isDrillDown() -> iosDrillDownExit()
+                else -> fadeOut(PhotxMotion.fade)
             }
         },
         popEnterTransition = {
-            if (initialState.destination.route == ROUTE_VIEWER) {
-                EnterTransition.None
-            } else {
-                fadeIn(tween(TAB_FADE_MS))
+            when {
+                initialState.destination.route == ROUTE_VIEWER -> EnterTransition.None
+                initialState.isDrillDown() -> iosDrillDownPopEnter()
+                else -> fadeIn(PhotxMotion.fade)
             }
         },
-        popExitTransition = { fadeOut(tween(TAB_FADE_MS)) }
+        popExitTransition = { fadeOut(PhotxMotion.fade) }
     ) {
         photxAuthAndViewerDestinations(navController)
         photxGalleryDestinations(navController, isDarkTheme, onToggleTheme)
@@ -117,18 +132,12 @@ private fun NavGraphBuilder.photxAuthAndViewerDestinations(navController: NavHos
         route = ROUTE_VIEWER,
         arguments = listOf(navArgument(MediaViewerViewModel.ARG_MEDIA_ID) { type = NavType.StringType }),
         enterTransition = {
-            scaleIn(
-                tween(VIEWER_TRANSITION_MS, easing = FastOutSlowInEasing),
-                initialScale = VIEWER_ZOOM_SCALE
-            ) + fadeIn(tween(VIEWER_TRANSITION_MS, easing = FastOutSlowInEasing))
+            scaleIn(PhotxMotion.snappy, initialScale = VIEWER_ZOOM_SCALE) + fadeIn(PhotxMotion.fade)
         },
-        exitTransition = { fadeOut(tween(VIEWER_EXIT_MS)) },
-        popEnterTransition = { fadeIn(tween(VIEWER_TRANSITION_MS)) },
+        exitTransition = { fadeOut(PhotxMotion.fade) },
+        popEnterTransition = { fadeIn(PhotxMotion.fade) },
         popExitTransition = {
-            scaleOut(
-                tween(VIEWER_EXIT_MS, easing = FastOutSlowInEasing),
-                targetScale = VIEWER_ZOOM_SCALE
-            ) + fadeOut(tween(VIEWER_EXIT_MS, easing = FastOutSlowInEasing))
+            scaleOut(PhotxMotion.snappy, targetScale = VIEWER_ZOOM_SCALE) + fadeOut(PhotxMotion.fade)
         }
     ) {
         MediaViewerRoute(onBack = { navController.popBackStack() })

@@ -10,10 +10,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PhotoLibrary
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,7 +39,6 @@ public fun PhotxEmptyState(
     onSecondaryAction: (() -> Unit)? = null
 ) {
     val colors = PhotxTheme.colorScheme
-    val syncColors = PhotxTheme.syncColors
     val spacing = PhotxTheme.spacing
 
     Column(
@@ -82,22 +78,19 @@ public fun PhotxEmptyState(
         )
         if (primaryActionLabel != null && onPrimaryAction != null) {
             Spacer(modifier = Modifier.height(spacing.md))
-            Button(
-                onClick = onPrimaryAction,
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = syncColors.ctaContainer,
-                    contentColor = syncColors.onCtaContainer
-                )
-            ) {
-                Text(text = primaryActionLabel, style = PhotxTheme.typography.labelLarge)
-            }
+            PhotxPillButton(
+                text = primaryActionLabel,
+                onClick = onPrimaryAction
+            )
         }
         if (secondaryActionLabel != null && onSecondaryAction != null) {
             Spacer(modifier = Modifier.height(spacing.sm))
-            OutlinedButton(onClick = onSecondaryAction, shape = CircleShape) {
-                Text(text = secondaryActionLabel, style = PhotxTheme.typography.labelLarge)
-            }
+            PhotxPillButton(
+                text = secondaryActionLabel,
+                onClick = onSecondaryAction,
+                containerColor = colors.surfaceContainerHigh,
+                contentColor = colors.primary
+            )
         }
     }
 }
