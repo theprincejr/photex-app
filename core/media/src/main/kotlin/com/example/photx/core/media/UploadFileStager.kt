@@ -1,16 +1,21 @@
 package com.example.photx.core.media
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.StatFs
+import android.provider.MediaStore
 import com.example.photx.core.common.AppError
 import com.example.photx.core.common.DispatcherProvider
 import com.example.photx.core.common.Outcome
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -107,7 +112,7 @@ internal class AndroidUploadFileStager(
             val parsedUri = runCatching { Uri.parse(sourceUri) }.getOrNull()
                 ?: return@withContext Outcome.Failure(AppError.Validation("Invalid source media URI."))
             try {
-                val input = context.contentResolver.openInputStream(parsedUri)
+                val input = openOriginalStream(context, parsedUri)
                     ?: return@withContext Outcome.Failure(AppError.Io("Unable to open media stream for hashing."))
                 val digest = MessageDigest.getInstance("SHA-256")
                 val buffer = ByteArray(UploadFileStager.STREAM_BUFFER_BYTES)
@@ -217,7 +222,7 @@ internal class AndroidUploadFileStager(
         stagedFile: File,
         expectedSizeBytes: Long
     ): Outcome<StagedUploadFile, AppError> = try {
-        val input = context.contentResolver.openInputStream(uri)
+        val input = openOriginalStream(context, uri)
             ?: return Outcome.Failure(AppError.Io("Unable to open source media stream for staging."))
         val digest = MessageDigest.getInstance("SHA-256")
         val bytesCopied = streamAndHashToPart(input, partFile, digest)
@@ -250,7 +255,7 @@ internal class AndroidUploadFileStager(
         }
     }
 
-    private suspend fun streamAndHashToPart(input: java.io.InputStream, partFile: File, digest: MessageDigest): Long {
+    private suspend fun streamAndHashToPart(input: InputStream, partFile: File, digest: MessageDigest): Long {
         val buffer = ByteArray(UploadFileStager.STREAM_BUFFER_BYTES)
         var bytesCopied = 0L
         input.use { stream ->
@@ -277,6 +282,17 @@ internal class AndroidUploadFileStager(
         const val STAGED_THUMB_EXTENSION = ".thumb.jpg"
         const val JPEG_THUMB_QUALITY = 82
     }
+}
+
+/**
+ * Opens the exact bytes on disk. Without the media location permission Android silently blanks the
+ * place a photo was taken, so a backup made that way would lose it.
+ */
+private fun openOriginalStream(context: Context, uri: Uri): InputStream? {
+    val canReadLocation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+        uri.authority == MediaStore.AUTHORITY &&
+        context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
+    return context.contentResolver.openInputStream(if (canReadLocation) MediaStore.setRequireOriginal(uri) else uri)
 }
 
 private fun defaultAvailableBytes(dir: File): Long {

@@ -22,5 +22,7 @@ public data class GalleryMediaItem(
     val durationMs: Long,
     val takenAt: Long,
     val syncState: SyncState,
-    val hasRemoteBackup: Boolean = false
+    val hasRemoteBackup: Boolean = false,
+    /** Where a screen-sized copy is kept once the original has left this device. May not exist. */
+    val localPreviewPath: String? = null
 )

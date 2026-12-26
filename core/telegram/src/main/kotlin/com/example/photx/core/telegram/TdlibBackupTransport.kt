@@ -40,7 +40,8 @@ internal data class TdlibCandidateDocument(
     val isSendingPending: Boolean,
     val mimeType: String = "application/octet-stream",
     val dateSeconds: Long = 0L,
-    val minithumbnailBytes: ByteArray? = null
+    val minithumbnailBytes: ByteArray? = null,
+    val isSendingFailed: Boolean = false
 )
 
 /**
@@ -67,6 +68,9 @@ internal interface TdlibBackupTransport {
     val sendUpdates: Flow<TdlibSendUpdate>
 
     suspend fun getCurrentUserId(): Outcome<Long, AppError>
+
+    /** Waits until the connection is up and missed updates have been applied; `false` if it takes too long. */
+    suspend fun awaitOnline(timeoutMs: Long): Boolean = true
 
     suspend fun getSavedMessagesChatId(userId: Long): Outcome<Long, AppError>
 

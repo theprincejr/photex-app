@@ -67,20 +67,25 @@ internal class WorkManagerActiveUploadRegistry(
             activeMediaId: String?,
             isPaused: Boolean = false
         ): BackupExecutionState = when {
-            uncertainIds.isNotEmpty() -> BackupExecutionState.WaitingForReconciliation(uncertainIds)
-
             infos.any { it.state == WorkInfo.State.RUNNING } -> BackupExecutionState.Running(activeMediaId)
 
             isPaused -> BackupExecutionState.Paused
 
+            infos.any { it.state == WorkInfo.State.FAILED } -> BackupExecutionState.Failed(infos.failureReason())
+
+            uncertainIds.isNotEmpty() -> BackupExecutionState.WaitingForReconciliation(uncertainIds)
+
             infos.any { it.state == WorkInfo.State.ENQUEUED || it.state == WorkInfo.State.BLOCKED } ->
                 BackupExecutionState.Queued
 
-            infos.any { it.state == WorkInfo.State.FAILED } -> BackupExecutionState.Failed()
+            infos.failureReason() != null -> BackupExecutionState.Failed(infos.failureReason())
 
             infos.any { it.state == WorkInfo.State.SUCCEEDED } -> BackupExecutionState.Completed
 
             else -> BackupExecutionState.Idle
         }
+
+        private fun List<WorkInfo>.failureReason(): String? =
+            firstNotNullOfOrNull { it.outputData.getString(SequentialBackupWorker.KEY_FAILURE_REASON) }
     }
 }

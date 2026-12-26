@@ -6,7 +6,6 @@ import com.example.photx.core.common.Outcome
 import com.example.photx.core.database.CloudOnlyUpsertResult
 import com.example.photx.core.database.FolderBackupDao
 import com.example.photx.core.database.FolderBackupPreferenceEntity
-import com.example.photx.core.database.LocalMediaUpsertResult
 import com.example.photx.core.database.LocalReconciliationDao
 import com.example.photx.core.database.LocalTrackedSnapshot
 import com.example.photx.core.database.MediaDao
@@ -105,10 +104,10 @@ internal class DefaultGalleryRepository(
         }
 
     override fun observeRecentMedia(limit: Int): Flow<List<GalleryMediaItem>> =
-        reconciliationDao.observeRecentItems(limit).map { rows -> rows.map { it.toDomain() } }
+        reconciliationDao.observeRecentItems(limit).map { rows -> rows.map { it.toGalleryItem() } }
 
     override fun observeFolderMedia(folderId: String): Flow<List<GalleryMediaItem>> =
-        mediaDao.observeByFolder(folderId).map { rows -> rows.map { it.toDomain() } }
+        mediaDao.observeByFolder(folderId).map { rows -> rows.map { it.toGalleryItem() } }
 
     override fun observeDeviceFolders(): Flow<List<DeviceFolderSummary>> =
         folderBackupDao?.observeFolderSummaries()?.map { rows ->
@@ -152,7 +151,13 @@ internal class DefaultGalleryRepository(
     }
 
     override suspend fun getMediaById(id: String): GalleryMediaItem? = withContext(dispatcherProvider.io) {
-        mediaDao.getById(id)?.toDomain()
+        mediaDao.getById(id)?.toGalleryItem()
+    }
+
+    private fun MediaItemEntity.toGalleryItem(): GalleryMediaItem = if (localUri == null) {
+        toDomain().copy(localPreviewPath = mediaServices.thumbnailGenerator.previewFileFor(id)?.absolutePath)
+    } else {
+        toDomain()
     }
 
     override fun evaluatePermissionState(): MediaPermissionState =
@@ -266,6 +271,7 @@ internal class DefaultGalleryRepository(
             reboundByNewUri = appliedRebinds.reboundSnapshotsByNewUri
         )
         autoQueueEnabledFolders()
+        resumeUnfinishedBackup()
         val thumbsCreated = generateMissingOrStaleThumbnails(discoveryResult.thumbnailRequests)
         val disappearanceResult = reconcileRemainingMissingRecords(
             missingCandidates = trackedBefore.filter {
@@ -353,11 +359,8 @@ internal class DefaultGalleryRepository(
                 skipped += 1
                 resolvedId = existing.id
             } else {
-                when (mediaDao.upsertLocalMedia(scanned.toLocalDiscovery(existing?.id))) {
-                    is LocalMediaUpsertResult.Inserted -> inserted += 1
-                    is LocalMediaUpsertResult.MetadataUpdated -> updated += 1
-                }
-                resolvedId = existing?.id ?: stableMediaIdForUri(scanned.localUri)
+                if (existing == null) inserted += 1 else updated += 1
+                resolvedId = saveScannedItem(scanned, existing?.id)
             }
 
             if (needsThumbnailGeneration(
@@ -421,6 +424,28 @@ internal class DefaultGalleryRepository(
         return if (mediaDao.getById(stableId) == null) stableId else UUID.randomUUID().toString()
     }
 
+    /** Returns the ID of the row that now holds [scanned]. */
+    private suspend fun saveScannedItem(scanned: ScannedMediaItem, existingId: String?): String {
+        val stableId = existingId ?: stableMediaIdForUri(scanned.localUri)
+        val savedId = existingId ?: unusedLocalMediaId(stableId)
+        mediaDao.upsertLocalMedia(scanned.toLocalDiscovery(savedId))
+        val hasRejoined = savedId != stableId && rejoinCloudBackup(savedId, stableId, scanned.localUri)
+        return if (hasRejoined) stableId else savedId
+    }
+
+    /**
+     * A photo taken back out of the Trash returns under its old URI, whose stable ID still belongs to
+     * the cloud-only item, so it needs another one until [rejoinCloudBackup] has compared the two.
+     */
+    private suspend fun unusedLocalMediaId(stableId: String): String =
+        if (mediaDao.getById(stableId) == null) stableId else UUID.randomUUID().toString()
+
+    private suspend fun rejoinCloudBackup(copyId: String, cloudId: String, localUri: String): Boolean {
+        val sha256 = (uploadFileStager?.computeSha256(localUri) as? Outcome.Success)?.value ?: return false
+        syncStateDao.recordLocalSha256(copyId, sha256)
+        return syncStateDao.mergeCopyIntoCloudOnly(copyId = copyId, cloudId = cloudId)
+    }
+
     private suspend fun upsertDiscoveredFolders(scannedItems: List<ScannedMediaItem>) {
         val dao = folderBackupDao ?: return
         if (scannedItems.isEmpty()) return
@@ -454,11 +479,14 @@ internal class DefaultGalleryRepository(
         val dao = folderBackupDao ?: return
         val enabledFolderIds = dao.getEnabledFolderIds()
         if (enabledFolderIds.isEmpty()) return
-        var totalQueued = 0
         enabledFolderIds.forEach { folderId ->
-            totalQueued += syncStateDao.queueEligibleFolderItems(folderId)
+            syncStateDao.queueEligibleFolderItems(folderId)
         }
-        if (totalQueued > 0) {
+    }
+
+    /** Also restarts a backup that was cut short, not only one with new photos. */
+    private suspend fun resumeUnfinishedBackup() {
+        if (syncStateDao.countQueued() > 0 || syncStateDao.findUncertainUploads().isNotEmpty()) {
             backupScheduler?.scheduleSequentialDrain(replaceIfTail = false)
         }
     }
@@ -1020,7 +1048,7 @@ internal class DefaultGalleryRepository(
 
                 LocalCopyCheck.EDITED -> return@withContext Outcome.Failure(
                     AppError.Validation(
-                        "This item was edited after it was backed up. Back up the edited version before removing it."
+                        "This item is not the same as its backup, so it was kept. Back it up again before removing it."
                     )
                 )
 
@@ -1044,13 +1072,16 @@ internal class DefaultGalleryRepository(
                     if (recon.backup.chatId == readyTuple.chatId &&
                         recon.backup.messageId == readyTuple.messageId
                     ) {
+                        // Best effort: without it the photo still opens, only from its small thumbnail.
+                        mediaServices.thumbnailGenerator.generatePreview(id, item.localUri.orEmpty(), item.mediaType)
                         Outcome.Success(recon.backup)
                     } else {
                         Outcome.Failure(AppError.Validation("Remote Telegram message ID mismatch."))
                     }
                 }
 
-                is TelegramReconciliationResult.NotFound ->
+                is TelegramReconciliationResult.NotFound,
+                is TelegramReconciliationResult.StillSending ->
                     Outcome.Failure(AppError.Io("Remote Telegram backup document could not be found."))
 
                 is TelegramReconciliationResult.Ambiguous ->
@@ -1098,6 +1129,13 @@ internal class DefaultGalleryRepository(
             }
         }
 
+    override suspend fun completeFreeUpForUris(localUris: List<String>): Int = withContext(dispatcherProvider.io) {
+        localUris.count { uri ->
+            val item = mediaDao.findByLocalUri(uri)
+            item != null && completeFreeUpAfterLocalDeletion(item.id, uri) == CompleteFreeUpResult.TRANSITIONED
+        }
+    }
+
     override suspend fun prepareFreeUpSpace(
         onProgress: (checkedCount: Int, totalCount: Int) -> Unit
     ): Outcome<List<String>, AppError> = withContext(dispatcherProvider.io) {
@@ -1107,7 +1145,7 @@ internal class DefaultGalleryRepository(
         }
         val verifiedUris = mutableListOf<String>()
         var firstFailure: AppError? = null
-        eligibleItems.forEachIndexed { index, item ->
+        for ((index, item) in eligibleItems.withIndex()) {
             val uri = item.localUri
             if (uri != null) {
                 when (val verified = verifyRemoteBackupForDeletion(item.id)) {
@@ -1116,6 +1154,7 @@ internal class DefaultGalleryRepository(
                 }
             }
             onProgress(index + 1, eligibleItems.size)
+            if (verifiedUris.size >= GalleryRepository.FREE_UP_BATCH_LIMIT) break
         }
         if (verifiedUris.isEmpty()) {
             Outcome.Failure(

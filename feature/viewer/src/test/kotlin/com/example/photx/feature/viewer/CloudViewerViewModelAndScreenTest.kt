@@ -251,7 +251,7 @@ class CloudViewerViewModelAndScreenTest {
         assertTrue(syncedVm.uiState.value.pendingDeleteLaunched)
         syncedVm.onLocalDeletionResult(confirmed = true, currentItemId = syncedItem.id)
         val cleared = syncedVm.uiState.first { it.pendingDeleteUris.isEmpty() }
-        assertEquals("Local copy removed; cloud-only backup preserved.", cleared.actionFeedbackMessage)
+        assertEquals("Moved to this phone's Trash. Still safe in Telegram.", cleared.actionFeedbackMessage)
         assertEquals(SyncState.CLOUD_ONLY, cleared.items.first().syncState)
         assertEquals(null, cleared.items.first().localUri)
 

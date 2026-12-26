@@ -147,44 +147,59 @@ class TdlibBackupGatewayTest {
         }
 
     @Test
-    fun `given invalid or ambiguous candidates_when reconciling_then rejects invalid and flags ambiguous`() = runTest {
-        val transport = FakeTdlibBackupTransport(userId = 42L, savedChatId = 42L)
-        val metadata = PhotxBackupMetadata(sha256 = sha, correlationToken = token)
-        val validCaption = (PhotxBackupMetadataCodec.encode(metadata) as Outcome.Success).value
-        transport.searchPages = listOf(
-            TdlibSearchPage(
-                messages = listOf(
-                    // Wrong chat
-                    TdlibCandidateDocument(999L, 1L, 42L, 1, null, "a.jpg", 64L, validCaption, false),
-                    // Wrong sender
-                    TdlibCandidateDocument(42L, 2L, 888L, 2, null, "a.jpg", 64L, validCaption, false),
-                    // Still sending
-                    TdlibCandidateDocument(42L, 3L, 42L, 3, null, "a.jpg", 64L, validCaption, true),
-                    // Ordinary document
-                    TdlibCandidateDocument(42L, 4L, 42L, 4, null, "a.jpg", 64L, "normal doc", false)
-                ),
-                nextFromMessageId = 0L
+    fun `given invalid or repeated candidates_when reconciling_then rejects invalid and takes the earliest`() =
+        runTest {
+            val transport = FakeTdlibBackupTransport(userId = 42L, savedChatId = 42L)
+            val metadata = PhotxBackupMetadata(sha256 = sha, correlationToken = token)
+            val validCaption = (PhotxBackupMetadataCodec.encode(metadata) as Outcome.Success).value
+            transport.searchPages = listOf(
+                TdlibSearchPage(
+                    messages = listOf(
+                        // Wrong chat
+                        TdlibCandidateDocument(999L, 1L, 42L, 1, null, "a.jpg", 64L, validCaption, false),
+                        // Wrong sender
+                        TdlibCandidateDocument(42L, 2L, 888L, 2, null, "a.jpg", 64L, validCaption, false),
+                        // Failed to send
+                        TdlibCandidateDocument(
+                            42L, 3L, 42L, 3, null, "a.jpg", 64L, validCaption, false, isSendingFailed = true
+                        ),
+                        // Ordinary document
+                        TdlibCandidateDocument(42L, 4L, 42L, 4, null, "a.jpg", 64L, "normal doc", false)
+                    ),
+                    nextFromMessageId = 0L
+                )
             )
-        )
-        val gateway = TdlibBackupGateway(transport, dispatchers)
-        assertEquals(
-            TelegramReconciliationResult.NotFound,
-            gateway.findBackupByCorrelationToken(token, sha, "a.jpg", 64L)
-        )
+            val gateway = TdlibBackupGateway(transport, dispatchers)
+            assertEquals(
+                TelegramReconciliationResult.NotFound,
+                gateway.findBackupByCorrelationToken(token, sha, "a.jpg", 64L)
+            )
 
-        transport.searchPages = listOf(
-            TdlibSearchPage(
-                messages = listOf(
-                    TdlibCandidateDocument(42L, 10L, 42L, 10, null, "a.jpg", 64L, validCaption, false),
-                    TdlibCandidateDocument(42L, 11L, 42L, 11, null, "a.jpg", 64L, validCaption, false)
-                ),
-                nextFromMessageId = 0L
+            transport.searchPages = listOf(
+                TdlibSearchPage(
+                    messages = listOf(
+                        TdlibCandidateDocument(42L, 10L, 42L, 10, null, "a.jpg", 64L, validCaption, false),
+                        TdlibCandidateDocument(42L, 11L, 42L, 11, null, "a.jpg", 64L, validCaption, false)
+                    ),
+                    nextFromMessageId = 0L
+                )
             )
-        )
-        val ambiguous = gateway.findBackupByCorrelationToken(token, sha, "a.jpg", 64L)
-        assertTrue(ambiguous is TelegramReconciliationResult.Ambiguous)
-        assertEquals(2, (ambiguous as TelegramReconciliationResult.Ambiguous).candidateCount)
-    }
+            val repeated = gateway.findBackupByCorrelationToken(token, sha, "a.jpg", 64L)
+            assertEquals(10L, (repeated as TelegramReconciliationResult.Matched).backup.messageId)
+
+            transport.searchPages = listOf(
+                TdlibSearchPage(
+                    messages = listOf(
+                        TdlibCandidateDocument(42L, 12L, 42L, 12, null, "a.jpg", 64L, validCaption, true)
+                    ),
+                    nextFromMessageId = 0L
+                )
+            )
+            assertEquals(
+                TelegramReconciliationResult.StillSending,
+                gateway.findBackupByCorrelationToken(token, sha, "a.jpg", 64L)
+            )
+        }
 
     private class FakeTdlibBackupTransport(private val userId: Long, private val savedChatId: Long) :
         TdlibBackupTransport {

@@ -209,9 +209,9 @@ Every technical term is explained in three parts: **Simple Meaning**, **Technica
 - **Technical definition:** Attaching `TdApi.InputThumbnail` (`<= 320px` JPEG) to `TdApi.InputDocument` so Telegram persists `telegram_thumb_file_id`, and calling `TdApi.DownloadFile(telegramThumbFileId)` on cache miss instead of `telegramFileId`.
 - **Use in PhotX:** Implemented in Phase 4.1 (`AndroidTdlibGateway`, `TdlibBackupGateway`, `DefaultGalleryRepository.ensureCloudThumbnail`).
 
-### `MediaStore.createDeleteRequest` (Consented Local Deletion)
-- **Simple meaning:** Asking Android to show the official system confirmation popup before removing a local photo, only after PhotX verifies the copy is safely stored in Telegram Saved Messages.
-- **Technical definition:** API 30+ `MediaStore.createDeleteRequest(ContentResolver, uris)` launched via `StartIntentSenderForResult` after `verifyRemoteBackupForDeletion` confirms both Room `SYNCED` state and live `findBackupByCorrelationToken` match.
+### `MediaStore.createTrashRequest` (Consented Local Removal)
+- **Simple meaning:** Asking Android to show the official system confirmation popup before moving a local photo to the phone's Trash, where it can be recovered for 30 days, only after PhotX verifies the copy is safely stored in Telegram Saved Messages.
+- **Technical definition:** API 30+ `MediaStore.createTrashRequest(ContentResolver, uris, true)` launched via `StartIntentSenderForResult` after `verifyRemoteBackupForDeletion` confirms both Room `SYNCED` state and live `findBackupByCorrelationToken` match.
 - **Use in PhotX:** Implemented in `GalleryViewModel.requestVerifiedLocalDeletion` and `PhotosRoute` (Phase 4.1).
 
 ### Temporary Viewer Cache vs. Permanent `MediaStore` Storage

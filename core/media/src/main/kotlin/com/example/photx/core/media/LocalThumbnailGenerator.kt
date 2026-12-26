@@ -34,6 +34,18 @@ public interface LocalThumbnailGenerator {
         mediaType: MediaType
     ): Outcome<String, AppError>
 
+    /**
+     * Saves a screen-sized copy of a photo that is about to leave this device, so it still opens
+     * sharply. Videos get none.
+     */
+    public suspend fun generatePreview(
+        itemId: String,
+        sourceUri: String,
+        mediaType: MediaType
+    ): Outcome<String, AppError> = Outcome.Failure(AppError.Io("Previews are not supported."))
+
+    public fun previewFileFor(itemId: String): File? = null
+
     public fun thumbnailFileFor(itemId: String): File
 
     public fun isThumbnailUsable(path: String?): Boolean
@@ -149,6 +161,7 @@ private fun decodeLegacyMediaStoreVideoThumb(context: Context, videoId: Long): B
         null
     )
 
+@Suppress("TooManyFunctions")
 internal class AndroidLocalThumbnailGenerator(
     private val context: Context,
     private val dispatcherProvider: DispatcherProvider,
@@ -160,6 +173,23 @@ internal class AndroidLocalThumbnailGenerator(
     override fun thumbnailFileFor(itemId: String): File {
         val safeKey = sanitizeThumbnailKey(itemId)
         return File(thumbnailsDir, "$safeKey.webp")
+    }
+
+    override fun previewFileFor(itemId: String): File =
+        File(thumbnailsDir, "${sanitizeThumbnailKey(itemId)}$PREVIEW_SUFFIX")
+
+    override suspend fun generatePreview(
+        itemId: String,
+        sourceUri: String,
+        mediaType: MediaType
+    ): Outcome<String, AppError> = withContext(dispatcherProvider.io) {
+        if (mediaType != MediaType.IMAGE) {
+            return@withContext Outcome.Failure(AppError.Validation("Only photos have a preview."))
+        }
+        when (val decoded = decodeImageThumbnail(Uri.parse(sourceUri), MAX_PREVIEW_DIMENSION_PX)) {
+            is Outcome.Failure -> decoded
+            is Outcome.Success -> writeAtomicWebp(targetFile = previewFileFor(itemId), bitmap = decoded.value)
+        }
     }
 
     override fun isThumbnailUsable(path: String?): Boolean {
@@ -186,7 +216,7 @@ internal class AndroidLocalThumbnailGenerator(
         }.toSet()
         val protectedFilenames = activeMediaIds.mapTo(HashSet()) { id ->
             "${sanitizeThumbnailKey(id)}.webp"
-        }
+        } + activeMediaIds.map { id -> previewFileFor(id).name }
 
         var deletedCount = 0
         files.forEach { candidate ->
@@ -231,7 +261,10 @@ internal class AndroidLocalThumbnailGenerator(
         }
     }
 
-    private fun decodeImageThumbnail(uri: Uri): Outcome<Bitmap, AppError> = try {
+    private fun decodeImageThumbnail(
+        uri: Uri,
+        maxDimensionPx: Int = MAX_THUMB_DIMENSION_PX
+    ): Outcome<Bitmap, AppError> = try {
         val bounds = decodeImageBounds(uri)
         when {
             bounds == null -> Outcome.Failure(AppError.Io("Unable to open image stream for thumbnail generation."))
@@ -239,7 +272,7 @@ internal class AndroidLocalThumbnailGenerator(
             bounds.outWidth <= 0 || bounds.outHeight <= 0 ->
                 Outcome.Failure(AppError.Io("Image stream is corrupted or has invalid dimensions."))
 
-            else -> decodeAndTransformImage(uri, bounds)
+            else -> decodeAndTransformImage(uri, bounds, maxDimensionPx)
         }
     } catch (_: SecurityException) {
         Outcome.Failure(AppError.Unauthorized("Permission denied while opening image for thumbnailing."))
@@ -258,11 +291,15 @@ internal class AndroidLocalThumbnailGenerator(
         return bounds
     }
 
-    private fun decodeAndTransformImage(uri: Uri, bounds: BitmapFactory.Options): Outcome<Bitmap, AppError> {
+    private fun decodeAndTransformImage(
+        uri: Uri,
+        bounds: BitmapFactory.Options,
+        maxDimensionPx: Int
+    ): Outcome<Bitmap, AppError> {
         val sampleSize = calculateInSampleSize(
             sourceWidth = bounds.outWidth,
             sourceHeight = bounds.outHeight,
-            targetMaxDimension = MAX_THUMB_DIMENSION_PX
+            targetMaxDimension = maxDimensionPx
         )
         val orientation = readExifOrientation(uri)
         val decodeOptions = BitmapFactory.Options().apply {
@@ -277,7 +314,7 @@ internal class AndroidLocalThumbnailGenerator(
         return try {
             val oriented = applyExifOrientation(sampledBitmap, orientation)
             workingBitmap = oriented
-            val finalBitmap = scaleToFitBounds(oriented, MAX_THUMB_DIMENSION_PX)
+            val finalBitmap = scaleToFitBounds(oriented, maxDimensionPx)
             workingBitmap = finalBitmap
             Outcome.Success(finalBitmap)
         } catch (error: OutOfMemoryError) {
@@ -349,6 +386,8 @@ internal class AndroidLocalThumbnailGenerator(
     internal companion object {
         const val THUMBNAILS_DIR_NAME = "thumbnails"
         const val MAX_THUMB_DIMENSION_PX = 320
+        const val MAX_PREVIEW_DIMENSION_PX = 1_600
+        const val PREVIEW_SUFFIX = ".preview.webp"
         const val WEBP_QUALITY = 80
     }
 }

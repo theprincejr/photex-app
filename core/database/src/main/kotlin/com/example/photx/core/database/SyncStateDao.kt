@@ -114,8 +114,11 @@ public abstract class SyncStateDao {
         backedUpStates: List<SyncState> = BACKED_UP_STATES
     ): String?
 
-    @Query("SELECT * FROM media_items WHERE sync_state = 'QUEUED' ORDER BY taken_at ASC, id ASC LIMIT 1")
-    public abstract suspend fun findNextQueued(): MediaItemEntity?
+    @Query(
+        "SELECT * FROM media_items WHERE sync_state = 'QUEUED' AND id NOT IN (:excludedIds) " +
+            "ORDER BY taken_at ASC, id ASC LIMIT 1"
+    )
+    public abstract suspend fun findNextQueued(excludedIds: Set<String> = emptySet()): MediaItemEntity?
 
     @Query("SELECT COUNT(*) FROM media_items WHERE sync_state = 'QUEUED'")
     public abstract suspend fun countQueued(): Int
@@ -208,6 +211,74 @@ public abstract class SyncStateDao {
 
     @Query("UPDATE media_items SET upload_attempt_uncertain = 0 WHERE id = :id")
     public abstract suspend fun clearUncertainUploadFlag(id: String): Int
+
+    @Query("UPDATE media_items SET upload_correlation_token = NULL WHERE id = :id")
+    protected abstract suspend fun clearCorrelationToken(id: String): Int
+
+    /**
+     * Puts an upload that Telegram is known not to have back in the queue. [forgetToken] gives the
+     * next attempt a new correlation token, for when the file no longer matches what was sent.
+     */
+    @Transaction
+    public open suspend fun requeueUnsentUpload(id: String, forgetToken: Boolean): MediaStateMutationResult {
+        clearUncertainUploadFlag(id)
+        if (forgetToken) clearCorrelationToken(id)
+        transitionSyncState(id = id, targetState = SyncState.FAILED, expectedFrom = SyncState.UPLOADING)
+        return transitionSyncState(id = id, targetState = SyncState.QUEUED, expectedFrom = SyncState.FAILED)
+    }
+
+    @Query("SELECT * FROM media_items WHERE id = :id LIMIT 1")
+    protected abstract suspend fun getItem(id: String): MediaItemEntity?
+
+    @Query("DELETE FROM media_items WHERE id = :id AND telegram_message_id IS NULL")
+    protected abstract suspend fun deleteUnbackedRow(id: String): Int
+
+    @Query(
+        "UPDATE media_items SET sync_state = 'SYNCED', local_uri = :localUri, " +
+            "local_thumb_path = COALESCE(:localThumbPath, local_thumb_path), folder_id = :folderId, " +
+            "size_bytes = :sizeBytes, date_modified_ms = :dateModifiedEpochMs, " +
+            "generation_modified = :generationModified " +
+            "WHERE id = :id AND sync_state = 'CLOUD_ONLY'"
+    )
+    @Suppress("LongParameterList")
+    protected abstract suspend fun attachLocalCopy(
+        id: String,
+        localUri: String,
+        localThumbPath: String?,
+        folderId: String?,
+        sizeBytes: Long,
+        dateModifiedEpochMs: Long,
+        generationModified: Long?
+    ): Int
+
+    /**
+     * Merges [copyId], a file on this device with the same bytes as the cloud-only [cloudId], into
+     * that backup, which becomes `SYNCED` again.
+     */
+    @Transaction
+    public open suspend fun mergeCopyIntoCloudOnly(copyId: String, cloudId: String): Boolean {
+        val copy = getItem(copyId)
+        val cloud = getItem(cloudId)
+        val localUri = copy?.localUri
+        val isMergeable = copy != null && cloud != null && localUri != null &&
+            cloud.syncState == SyncState.CLOUD_ONLY &&
+            copy.syncState in DEDUP_ELIGIBLE_STATES &&
+            !copy.uploadAttemptUncertain &&
+            !copy.sha256.isNullOrBlank() && copy.sha256.equals(cloud.sha256, ignoreCase = true)
+        // Deleted first because local_uri is unique.
+        if (!isMergeable || deleteUnbackedRow(copyId) != 1) return false
+        val attached = attachLocalCopy(
+            id = cloudId,
+            localUri = localUri,
+            localThumbPath = copy.localThumbPath,
+            folderId = copy.folderId,
+            sizeBytes = copy.sizeBytes,
+            dateModifiedEpochMs = copy.dateModifiedEpochMs,
+            generationModified = copy.generationModified
+        )
+        check(attached == 1) { "Unable to attach local copy $copyId to cloud item $cloudId." }
+        return true
+    }
 
     @Query(
         "UPDATE media_items SET local_uri = NULL, sync_state = :nextState " +

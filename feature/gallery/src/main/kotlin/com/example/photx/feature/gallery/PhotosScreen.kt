@@ -1,6 +1,7 @@
 package com.example.photx.feature.gallery
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,11 +33,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,6 +110,11 @@ public fun PhotosRoute(
     VerifiedDeleteRequestEffect(
         pendingDeleteUris = uiState.pendingDeleteUris,
         onResult = viewModel::onLocalDeletionResult
+    )
+
+    MediaLocationPermissionEffect(
+        canScanMedia = uiState.permissionState.canScanDeviceMedia,
+        onRequest = permissionLauncher::launch
     )
 
     BackHandler(enabled = uiState.isSelectionMode) {
@@ -448,10 +456,31 @@ private fun androidx.compose.foundation.lazy.grid.LazyGridScope.photosStatusItem
 private fun fullMediaPermissions(): Array<String> = when {
     Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(
         Manifest.permission.READ_MEDIA_IMAGES,
-        Manifest.permission.READ_MEDIA_VIDEO
+        Manifest.permission.READ_MEDIA_VIDEO,
+        Manifest.permission.ACCESS_MEDIA_LOCATION
+    )
+
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> arrayOf(
+        Manifest.permission.READ_EXTERNAL_STORAGE,
+        Manifest.permission.ACCESS_MEDIA_LOCATION
     )
 
     else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+}
+
+/** Asks once for the place photos were taken, which backups made before this permission existed lack. */
+@Composable
+private fun MediaLocationPermissionEffect(canScanMedia: Boolean, onRequest: (Array<String>) -> Unit) {
+    val context = LocalContext.current
+    var hasAsked by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(canScanMedia) {
+        val isMissing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+            context.checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) != PackageManager.PERMISSION_GRANTED
+        if (canScanMedia && isMissing && !hasAsked) {
+            hasAsked = true
+            onRequest(arrayOf(Manifest.permission.ACCESS_MEDIA_LOCATION))
+        }
+    }
 }
 
 private fun userSelectedMediaPermissions(): Array<String> = when {

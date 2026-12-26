@@ -41,11 +41,20 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class TdlibBackupGateway(
     private val transport: TdlibBackupTransport,
     private val dispatcherProvider: DispatcherProvider,
+    private val ensureSignedIn: suspend () -> Outcome<Unit, AppError> = { Outcome.Success(Unit) },
     private val confirmationTimeoutMs: Long = DEFAULT_CONFIRMATION_TIMEOUT_MS,
     private val verifyTimeoutMs: Long = DEFAULT_VERIFY_TIMEOUT_MS,
     private val submitResponseTimeoutMs: Long = DEFAULT_SUBMIT_RESPONSE_TIMEOUT_MS
 ) : TelegramBackupGateway {
     private val originalDownloadMutex = Mutex()
+
+    override suspend fun awaitReady(): Outcome<Unit, AppError> = withContext(dispatcherProvider.io) {
+        when (val signedIn = ensureSignedIn()) {
+            is Outcome.Failure -> signedIn
+            is Outcome.Success -> if (transport.awaitOnline(ONLINE_TIMEOUT_MS)) signedIn else offlineFailure()
+        }
+    }
+
     override suspend fun sendStagedDocument(request: TelegramBackupUploadRequest): TelegramUploadResult =
         withContext(dispatcherProvider.io) {
             val preflightError = validatePreflight(request)
@@ -132,6 +141,10 @@ internal class TdlibBackupGateway(
                 AppError.Validation("Remote Telegram reference does not match Saved Messages."),
                 retryable = false
             )
+        }
+        // TDLib answers from its local copy, which only reflects deletions made elsewhere once online.
+        if (!transport.awaitOnline(verifyTimeoutMs)) {
+            return@withContext TelegramReconciliationResult.Failed(offlineFailure().error, retryable = true)
         }
         val msgOutcome = withTimeoutOrNull(verifyTimeoutMs) {
             transport.getMessageDocument(chatId, messageId)
@@ -505,7 +518,7 @@ internal class TdlibBackupGateway(
     ): TelegramUploadResult = coroutineScope {
         val expectedTempId = CompletableDeferred<Long>()
         val updateWaiter = async(start = CoroutineStart.UNDISPATCHED) {
-            withTimeoutOrNull(confirmationTimeoutMs) {
+            withTimeoutOrNull(confirmationTimeoutFor(request.expectedByteCount)) {
                 transport.sendUpdates.firstOrNull { update ->
                     val tempId = expectedTempId.await()
                     update.oldMessageId == tempId
@@ -551,6 +564,10 @@ internal class TdlibBackupGateway(
             )
         }
     }
+
+    /** Large videos on a slow connection need far longer than a photo before they count as stuck. */
+    private fun confirmationTimeoutFor(byteCount: Long): Long =
+        maxOf(confirmationTimeoutMs, byteCount / SLOWEST_UPLOAD_BYTES_PER_MS)
 
     private suspend fun searchAllPagesForMatch(
         userId: Long,
@@ -617,12 +634,14 @@ internal class TdlibBackupGateway(
         val matches = mutableListOf<TelegramConfirmedBackup>()
         var cursorMessageId = startCursorMessageId
         var reachedHistoryEnd = false
+        var isStillSending = false
         for (pageIndex in 0 until MAX_SEARCH_PAGES) {
             val page = when (val pageOutcome = fetchPage(cursorMessageId)) {
                 is Outcome.Success -> pageOutcome.value
                 is Outcome.Failure -> return TelegramReconciliationResult.Failed(pageOutcome.error)
             }
             page.messages.forEach { candidate ->
+                isStillSending = isStillSending || candidate.isPendingUploadOf(correlationToken)
                 validateCandidate(
                     candidate = candidate,
                     expectedChatId = chatId,
@@ -640,12 +659,10 @@ internal class TdlibBackupGateway(
             cursorMessageId = page.nextFromMessageId
         }
         return when {
-            matches.size == 1 -> TelegramReconciliationResult.Matched(matches.single())
+            // Every match has the same token, digest and size, so if an upload was sent twice either will do.
+            matches.isNotEmpty() -> TelegramReconciliationResult.Matched(matches.minBy { it.messageId })
 
-            matches.size > 1 -> TelegramReconciliationResult.Ambiguous(
-                candidateCount = matches.size,
-                reason = "Multiple Saved Messages documents matched correlation token '$correlationToken'."
-            )
+            isStillSending -> TelegramReconciliationResult.StillSending
 
             !reachedHistoryEnd && cursorMessageId > 0L -> TelegramReconciliationResult.SearchIncomplete(
                 nextCursor = cursorMessageId
@@ -663,7 +680,18 @@ internal class TdlibBackupGateway(
         const val MAX_SEARCH_PAGES: Int = 10
         const val MAX_DISCOVERY_PAGE_SIZE: Int = 100
         const val STREAM_BUFFER_BYTES: Int = 65_536
+        const val ONLINE_TIMEOUT_MS: Long = 30_000L
+        const val SLOWEST_UPLOAD_BYTES_PER_MS: Long = 32L
     }
+}
+
+private fun offlineFailure(): Outcome.Failure<AppError> =
+    Outcome.Failure(AppError.Network("Telegram is not connected yet. Check your internet connection."))
+
+private fun TdlibCandidateDocument.isPendingUploadOf(correlationToken: String): Boolean {
+    if (!isSendingPending) return false
+    val decoded = PhotxBackupMetadataCodec.decode(caption) as? BackupMetadataDecodeResult.Valid
+    return decoded?.metadata?.correlationToken == correlationToken
 }
 
 private fun mapSucceededUpdate(
@@ -732,4 +760,5 @@ private fun isCandidateEligible(
 ): Boolean = candidate.chatId == expectedChatId &&
     candidate.senderUserId == expectedUserId &&
     candidate.messageId > 0L &&
-    !candidate.isSendingPending
+    !candidate.isSendingPending &&
+    !candidate.isSendingFailed

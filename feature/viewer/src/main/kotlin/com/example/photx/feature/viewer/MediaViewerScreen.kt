@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -78,6 +77,7 @@ import com.example.photx.core.ui.PhotxListRow
 import com.example.photx.core.ui.PhotxListSection
 import com.example.photx.core.ui.PhotxPillButton
 import com.example.photx.core.ui.PhotxSyncStatusBadge
+import com.example.photx.core.ui.createTrashIntentSender
 import com.example.photx.core.ui.photxBackdropSource
 import com.example.photx.core.ui.rememberPhotxBackdropState
 import java.io.File
@@ -174,11 +174,7 @@ private fun launchPlatformDeleteRequest(
     try {
         when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
-                val intentSender = MediaStore.createDeleteRequest(
-                    context.contentResolver,
-                    uris.map(Uri::parse)
-                ).intentSender
-                onLaunchIntentSender(intentSender)
+                onLaunchIntentSender(createTrashIntentSender(context, uris))
             }
 
             Build.VERSION.SDK_INT == Build.VERSION_CODES.Q -> {

@@ -320,7 +320,7 @@ public class MediaViewerViewModel @Inject constructor(
                 CompleteFreeUpResult.TRANSITIONED -> {
                     fallbackItem.value = galleryRepository.getMediaById(targetItemId)
                     actionState.update {
-                        it.copy(feedbackMessage = "Local copy removed; cloud-only backup preserved.")
+                        it.copy(feedbackMessage = "Moved to this phone's Trash. Still safe in Telegram.")
                     }
                     refreshLocalMediaUseCase()
                 }

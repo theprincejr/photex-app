@@ -281,15 +281,24 @@ public class GalleryViewModel @Inject constructor(
     }
 
     public fun onLocalDeletionResult(confirmed: Boolean) {
+        val removedUris = localState.value.pendingDeleteUris
         localState.update {
             it.copy(
                 pendingDeleteUris = emptyList(),
                 selectedIds = if (confirmed) emptySet() else it.selectedIds,
                 isSelectionMode = if (confirmed) false else it.isSelectionMode,
-                backupFeedbackMessage = if (confirmed) "Local copy removed; cloud-only backup preserved." else null
+                backupFeedbackMessage = null
             )
         }
-        if (confirmed) {
+        if (!confirmed) return
+        viewModelScope.launch {
+            val freedCount = galleryRepository.completeFreeUpForUris(removedUris)
+            localState.update {
+                it.copy(
+                    backupFeedbackMessage = "$freedCount item(s) moved to this phone's Trash. They are still in " +
+                        "PhotX and safe in Telegram."
+                )
+            }
             refreshPermissionsAndMedia()
         }
     }

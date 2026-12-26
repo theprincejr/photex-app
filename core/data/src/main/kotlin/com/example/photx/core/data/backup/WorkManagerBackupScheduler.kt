@@ -2,9 +2,11 @@ package com.example.photx.core.data.backup
 
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import com.example.photx.core.common.DispatcherProvider
@@ -67,7 +69,8 @@ internal class WorkManagerBackupScheduler(
     override suspend fun retryFailedBackups(): Int = withContext(dispatcherProvider.io) {
         val requeuedCount = syncStateDao.retryAllFailedBackups()
         val isPaused = backupPreferencesRepository?.getPreferences()?.isPaused == true
-        if (requeuedCount > 0 && !isPaused) {
+        val hasWork = requeuedCount > 0 || syncStateDao.findUncertainUploads().isNotEmpty()
+        if (hasWork && !isPaused) {
             scheduleInternal(replaceIfTail = false)
         }
         requeuedCount
@@ -90,6 +93,13 @@ internal class WorkManagerBackupScheduler(
         }
     }
 
+    override fun startFolderScans() {
+        val request = PeriodicWorkRequestBuilder<FolderScanWorker>(FOLDER_SCAN_INTERVAL_HOURS, TimeUnit.HOURS)
+            .setConstraints(Constraints.Builder().setRequiresBatteryNotLow(true).build())
+            .build()
+        workManager.enqueueUniquePeriodicWork(FOLDER_SCAN_WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, request)
+    }
+
     private suspend fun scheduleInternal(replaceIfTail: Boolean, replacePending: Boolean = false) {
         val prefs = backupPreferencesRepository?.getPreferences() ?: BackupPreferences()
         val currentLease = backupLeaseDao.getCurrentLease()
@@ -99,9 +109,13 @@ internal class WorkManagerBackupScheduler(
         val isWorkerRunningWithoutLease = currentLease?.ownerWorkerId == null &&
             existingInfos.any { it.state == WorkInfo.State.RUNNING }
 
+        // Work waiting out a failed attempt can be hours away; asking for a backup should start it now.
+        val isBackingOff = existingInfos.none { it.state == WorkInfo.State.RUNNING } &&
+            existingInfos.any { it.state == WorkInfo.State.ENQUEUED && it.runAttemptCount > 0 }
+
         val policy = when {
             replaceIfTail || isWorkerRunningWithoutLease -> ExistingWorkPolicy.APPEND_OR_REPLACE
-            replacePending -> ExistingWorkPolicy.REPLACE
+            replacePending || isBackingOff -> ExistingWorkPolicy.REPLACE
             else -> ExistingWorkPolicy.KEEP
         }
         val constraints = Constraints.Builder()
@@ -124,5 +138,7 @@ internal class WorkManagerBackupScheduler(
         const val UNIQUE_BACKUP_WORK_NAME: String = "photx_sequential_backup"
         const val BACKUP_WORK_TAG: String = "photx_backup_worker"
         const val BACKOFF_DELAY_SECONDS: Long = 30L
+        const val FOLDER_SCAN_WORK_NAME: String = "photx_folder_scan"
+        const val FOLDER_SCAN_INTERVAL_HOURS: Long = 1L
     }
 }

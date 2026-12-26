@@ -130,30 +130,29 @@ class Migration1To2AndLeaseTest {
         }
 
     @Test
-    fun `given uncertain upload and expired lease_when acquiring lease_then enforces reconciliation only mode`() =
-        runBlocking {
-            val db = inMemoryDb()
-            try {
-                val leaseDao = db.backupLeaseDao()
-                db.mediaDao().upsertLocalMedia(discovery("uncertain-1", "content://media/u1", 100L))
-                db.syncStateDao().transitionSyncState("uncertain-1", SyncState.QUEUED)
-                db.syncStateDao().transitionSyncState("uncertain-1", SyncState.UPLOADING)
-                db.syncStateDao().beginUncertainUpload("uncertain-1", "corr-uncertain-1")
+    fun `given uncertain upload_when acquiring lease_then it does not block the backup`() = runBlocking {
+        val db = inMemoryDb()
+        try {
+            val leaseDao = db.backupLeaseDao()
+            db.mediaDao().upsertLocalMedia(discovery("uncertain-1", "content://media/u1", 100L))
+            db.syncStateDao().transitionSyncState("uncertain-1", SyncState.QUEUED)
+            db.syncStateDao().transitionSyncState("uncertain-1", SyncState.UPLOADING)
+            db.syncStateDao().beginUncertainUpload("uncertain-1", "corr-uncertain-1")
 
-                val reconResult = leaseDao.tryAcquireLeaseWithFencing(
-                    "worker-B",
-                    "media-4",
-                    nowMs = 30_000L,
-                    leaseDurationMs = 10_000L
-                )
-                assertEquals(
-                    LeaseAcquisitionResult.ReconciliationOnlyRequired(listOf("uncertain-1")),
-                    reconResult
-                )
-            } finally {
-                db.close()
-            }
+            val result = leaseDao.tryAcquireLeaseWithFencing(
+                "worker-B",
+                "media-4",
+                nowMs = 30_000L,
+                leaseDurationMs = 10_000L
+            )
+            assertTrue(result is LeaseAcquisitionResult.Acquired)
+            // The same worker restarted by Android may pick its own lease up again.
+            val again = leaseDao.tryAcquireLeaseWithFencing("worker-B", null, 31_000L, 10_000L)
+            assertTrue(again is LeaseAcquisitionResult.Acquired)
+        } finally {
+            db.close()
         }
+    }
 
     @Test
     fun `given queued items and canonical backup_when deduplicating_then links atomically`() = runBlocking {

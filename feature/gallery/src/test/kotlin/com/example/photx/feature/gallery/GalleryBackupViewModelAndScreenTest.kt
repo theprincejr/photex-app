@@ -158,8 +158,8 @@ class GalleryBackupViewModelAndScreenTest {
             }
         }
         composeRule.onNodeWithText("Total local & indexed media: 3").assertIsDisplayed()
-        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Waiting for Reconciliation"))
-        composeRule.onNodeWithText("Waiting for Reconciliation").assertIsDisplayed()
+        composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Checking Uploads"))
+        composeRule.onNodeWithText("Checking Uploads").assertIsDisplayed()
     }
 
     @Test

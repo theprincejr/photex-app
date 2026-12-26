@@ -38,4 +38,7 @@ public interface BackupScheduler {
      * Re-applies current [BackupPreferences] constraints to any pending queued work.
      */
     public suspend fun refreshConstraints() {}
+
+    /** Keeps looking for new photos in automatically backed-up folders while the app is closed. */
+    public fun startFolderScans() {}
 }

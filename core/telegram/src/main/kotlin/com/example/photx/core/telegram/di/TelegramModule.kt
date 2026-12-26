@@ -8,6 +8,7 @@ import com.example.photx.core.telegram.AndroidTdlibConfigProvider
 import com.example.photx.core.telegram.AndroidTdlibGateway
 import com.example.photx.core.telegram.DefaultAuthRepository
 import com.example.photx.core.telegram.TdlibBackupGateway
+import com.example.photx.core.telegram.TelegramSessionStarter
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -42,9 +43,11 @@ public object TelegramModule {
     @Singleton
     internal fun provideTelegramBackupGateway(
         tdlibGateway: AndroidTdlibGateway,
+        authRepository: AuthRepository,
         dispatcherProvider: DispatcherProvider
     ): TelegramBackupGateway = TdlibBackupGateway(
         transport = tdlibGateway,
-        dispatcherProvider = dispatcherProvider
+        dispatcherProvider = dispatcherProvider,
+        ensureSignedIn = TelegramSessionStarter(authRepository)::ensureSignedIn
     )
 }

@@ -1,9 +1,7 @@
 package com.example.photx.feature.gallery
 
 import android.app.Activity
-import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +26,7 @@ import com.example.photx.core.ui.PhotxAlert
 import com.example.photx.core.ui.PhotxListDivider
 import com.example.photx.core.ui.PhotxListRow
 import com.example.photx.core.ui.PhotxListSection
+import com.example.photx.core.ui.createTrashIntentSender
 import java.util.Locale
 
 private const val BYTES_PER_KB = 1024.0
@@ -104,8 +103,9 @@ private fun FreeUpVerificationProgress(progress: Pair<Int, Int>?) {
 private fun FreeUpConfirmDialog(itemCount: Int, formattedSize: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     PhotxAlert(
         title = "Free up $formattedSize?",
-        message = "PhotX will verify all $itemCount backed-up item(s) in Telegram Saved Messages " +
-            "before removing their local device copies. Cloud-only copies remain viewable and restorable.",
+        message = "PhotX checks that all $itemCount item(s) are safe in Telegram, then moves them to this phone's " +
+            "Trash. They stay in PhotX and can be restored. Android empties the Trash after 30 days, or you can " +
+            "empty it sooner to get the space back.",
         confirmLabel = "Free Up",
         onConfirm = onConfirm,
         onDismiss = onDismiss
@@ -122,11 +122,9 @@ internal fun VerifiedDeleteRequestEffect(pendingDeleteUris: List<String>, onResu
     }
     LaunchedEffect(pendingDeleteUris) {
         if (pendingDeleteUris.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val intentSender = MediaStore.createDeleteRequest(
-                context.contentResolver,
-                pendingDeleteUris.map(Uri::parse)
-            ).intentSender
-            deleteLauncher.launch(IntentSenderRequest.Builder(intentSender).build())
+            deleteLauncher.launch(
+                IntentSenderRequest.Builder(createTrashIntentSender(context, pendingDeleteUris)).build()
+            )
         }
     }
 }

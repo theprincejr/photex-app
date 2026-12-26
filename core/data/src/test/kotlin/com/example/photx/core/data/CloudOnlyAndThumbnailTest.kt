@@ -440,6 +440,24 @@ class CloudOnlyAndThumbnailTest {
     }
 
     @Test
+    fun `given freed photo taken back out of trash_when rescanned_then it rejoins its backup`() = runTest {
+        val uri = "content://media/external/images/media/406"
+        val id = givenBackedUpItem(uri, "d".repeat(64))
+        missingUris.add(uri)
+        assertEquals(1, repo.completeFreeUpForUris(listOf(uri, "content://media/external/images/media/999")))
+        assertEquals(SyncState.CLOUD_ONLY, db.mediaDao().getById(id)!!.syncState)
+
+        // Same URI, so the same stable ID as the cloud-only item.
+        missingUris.remove(uri)
+        assertTrue(repo.refreshLocalMedia(MediaScanScope()) is Outcome.Success)
+        val item = db.mediaDao().getById(id)!!
+        assertEquals(SyncState.SYNCED, item.syncState)
+        assertEquals(uri, item.localUri)
+        assertEquals(777L, item.telegramMessageId)
+        assertEquals(emptyList<String>(), db.mediaDao().findCloudOnlyItems().map { it.id })
+    }
+
+    @Test
     fun `given same size edit_when rescanned_then edited photo needs backup again`() = runTest {
         val uri = "content://media/external/images/media/403"
         val sha = "d".repeat(64)

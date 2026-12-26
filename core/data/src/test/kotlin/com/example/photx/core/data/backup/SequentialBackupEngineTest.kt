@@ -19,6 +19,10 @@ import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -122,7 +126,7 @@ class SequentialBackupEngineTest {
     }
 
     @Test
-    fun `given uncertain send_when recovering_then handles not found and matched without reuploading`() = runTest {
+    fun `given uncertain send_when recovering_then adopts the match without reuploading`() = runTest {
         seedQueued("m1", "content://media/1", 100L)
         gateway.uncertainIds.add("m1")
 
@@ -133,12 +137,13 @@ class SequentialBackupEngineTest {
         assertEquals("tok-1", afterCrash.uploadCorrelationToken)
         assertEquals(1, gateway.sendCount)
 
-        // Bounded search returning NotFound MUST stay uncertain without re-uploading.
-        gateway.reconcileMode = FakeTelegramBackupGateway.ReconcileMode.NOT_FOUND
+        // Telegram still sending it means neither re-uploading nor giving up.
+        gateway.reconcileMode = FakeTelegramBackupGateway.ReconcileMode.STILL_SENDING
         val stillPending = newEngine().runSequentialDrain("worker-2")
         assertTrue(stillPending is BackupDrainOutcome.ReconciliationPending)
         assertTrue(db.mediaDao().getById("m1")!!.uploadAttemptUncertain)
         assertEquals(1, gateway.sendCount)
+        assertFalse("staged file must survive while Telegram may read it", "m1" in stager.deletedIds)
 
         // When remote document is found, marks SYNCED with 0 extra upload calls.
         gateway.reconcileMode = FakeTelegramBackupGateway.ReconcileMode.MATCHED
@@ -250,7 +255,7 @@ class SequentialBackupEngineTest {
             )
             val finalOutcome = engine3.runSequentialDrain("worker-3")
             assertEquals(BackupDrainOutcome.Drained, finalOutcome)
-            assertEquals(listOf(0L, 500L), reconGateway.reconCursorsSeen)
+            assertEquals(listOf(0L, 500L, 500L), reconGateway.reconCursorsSeen)
             assertEquals(1, reconGateway.sendCount)
             assertEquals(SyncState.SYNCED, db.mediaDao().getById("item-recon")?.syncState)
             assertNull(db.uploadReconciliationDao().getByMediaId("item-recon"))
@@ -312,7 +317,114 @@ class SequentialBackupEngineTest {
         switchGateway.reconcileMode = FakeTelegramBackupGateway.ReconcileMode.MATCHED
         switchGateway.searchIncompleteCursor = 0L
         engine.runSequentialDrain("worker-3")
-        assertEquals(listOf(0L, 0L), switchGateway.reconCursorsSeen)
+        assertEquals(listOf(0L, 500L, 0L), switchGateway.reconCursorsSeen)
+    }
+
+    @Test
+    fun `given telegram offline or signed out_when draining_then nothing is marked failed`() = runTest {
+        seedQueued("m1", "content://media/1", 100L)
+
+        gateway.readiness = Outcome.Failure(AppError.Network("Offline"))
+        assertEquals(BackupDrainOutcome.RetryLater("Offline"), newEngine().runSequentialDrain("w1"))
+        gateway.readiness = Outcome.Failure(AppError.Unauthorized("Sign in"))
+        assertEquals(BackupDrainOutcome.SignInRequired("Sign in"), newEngine().runSequentialDrain("w2"))
+        assertEquals(SyncState.QUEUED, db.mediaDao().getById("m1")?.syncState)
+        assertEquals(0, gateway.sendCount)
+
+        gateway.readiness = Outcome.Success(Unit)
+        assertEquals(BackupDrainOutcome.Drained, newEngine().runSequentialDrain("w3"))
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById("m1")?.syncState)
+    }
+
+    @Test
+    fun `given one upload stuck in telegram_when draining_then the others still back up`() = runTest {
+        seedQueued("stuck", "content://media/1", 100L)
+        gateway.uncertainIds.add("stuck")
+        newEngine().runSequentialDrain("w1")
+        seedQueued("next", "content://media/2", 200L)
+        gateway.reconcileMode = FakeTelegramBackupGateway.ReconcileMode.STILL_SENDING
+
+        val outcome = newEngine().runSequentialDrain("w2")
+        assertEquals(BackupDrainOutcome.ReconciliationPending(listOf("stuck"), terminalFailure = false), outcome)
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById("next")?.syncState)
+        assertTrue(db.mediaDao().getById("stuck")!!.uploadAttemptUncertain)
+    }
+
+    @Test
+    fun `given interrupted upload proven absent_when draining_then it is uploaded again`() = runTest {
+        seedQueued("m1", "content://media/1", 100L)
+        gateway.uncertainIds.add("m1")
+        newEngine().runSequentialDrain("w1")
+        gateway.uncertainIds.clear()
+
+        assertEquals(BackupDrainOutcome.Drained, newEngine().runSequentialDrain("w2"))
+        assertEquals(2, gateway.sendCount)
+        val item = db.mediaDao().getById("m1")!!
+        assertEquals(SyncState.SYNCED, item.syncState)
+        assertEquals("tok-1", item.uploadCorrelationToken)
+    }
+
+    @Test
+    fun `given connection drops on one item_when draining_then it stays queued and others go ahead`() = runTest {
+        seedQueued("dropped", "content://media/1", 100L)
+        seedQueued("fine", "content://media/2", 200L)
+        gateway.offlineIds.add("dropped")
+
+        assertTrue(newEngine().runSequentialDrain("w1") is BackupDrainOutcome.RetryLater)
+        assertEquals(SyncState.QUEUED, db.mediaDao().getById("dropped")?.syncState)
+        assertFalse(db.mediaDao().getById("dropped")!!.uploadAttemptUncertain)
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById("fine")?.syncState)
+    }
+
+    @Test
+    fun `given worker stopped mid upload_when another starts_then lease is free and backup resumes`() = runTest {
+        seedQueued("m1", "content://media/1", 100L)
+        val uploading = CompletableDeferred<Unit>()
+        gateway.onBeforeConfirm = {
+            uploading.complete(Unit)
+            awaitCancellation()
+        }
+        val worker = launch { newEngine().runSequentialDrain("w1") }
+        uploading.await()
+        worker.cancelAndJoin()
+        assertNull(db.backupLeaseDao().getCurrentLease()?.ownerWorkerId)
+
+        gateway.onBeforeConfirm = null
+        assertEquals(BackupDrainOutcome.Drained, newEngine().runSequentialDrain("w2"))
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById("m1")?.syncState)
+    }
+
+    @Test
+    fun `given worker killed before sending_when next one starts_then item is not stuck uploading`() = runTest {
+        seedQueued("m1", "content://media/1", 100L)
+        db.syncStateDao().transitionSyncState("m1", SyncState.UPLOADING)
+
+        assertEquals(BackupDrainOutcome.Drained, newEngine().runSequentialDrain("w1"))
+        assertEquals(SyncState.SYNCED, db.mediaDao().getById("m1")?.syncState)
+    }
+
+    @Test
+    fun `given copy of cloud only photo_when draining_then it rejoins that backup without uploading`() = runTest {
+        val sharedSha = "c".repeat(64)
+        stager.forcedSha["original"] = sharedSha
+        stager.forcedSha["copy"] = sharedSha
+        seedQueued("original", "content://media/1", 100L)
+        newEngine().runSequentialDrain("w1")
+        db.syncStateDao().transitionSyncState("original", SyncState.CLOUD_ONLY)
+        db.openHelper.writableDatabase.execSQL("UPDATE media_items SET local_uri = NULL WHERE id = 'original'")
+        seedQueued("copy", "content://media/2", 200L)
+        val failures = mutableListOf<String>()
+
+        assertEquals(
+            BackupDrainOutcome.Drained,
+            newEngine().runSequentialDrain("w2", onItemFailed = failures::add)
+        )
+        assertEquals(emptyList<String>(), failures)
+        assertEquals(1, gateway.sendCount)
+        assertNull(db.mediaDao().getById("copy"))
+        val original = db.mediaDao().getById("original")!!
+        assertEquals(SyncState.SYNCED, original.syncState)
+        assertEquals("content://media/2", original.localUri)
     }
 
     private suspend fun seedQueued(id: String, uri: String, takenAt: Long) {
@@ -356,7 +468,7 @@ class SequentialBackupEngineTest {
     }
 
     private class FakeTelegramBackupGateway : TelegramBackupGateway {
-        enum class ReconcileMode { NOT_FOUND, MATCHED }
+        enum class ReconcileMode { NOT_FOUND, STILL_SENDING, MATCHED }
 
         private val active = AtomicInteger(0)
         var maxConcurrentSends = 0
@@ -364,10 +476,14 @@ class SequentialBackupEngineTest {
         private var nextMsgId = 100L
         val definiteFailIds = mutableSetOf<String>()
         val uncertainIds = mutableSetOf<String>()
+        val offlineIds = mutableSetOf<String>()
+        var readiness: Outcome<Unit, AppError> = Outcome.Success(Unit)
         var reconcileMode = ReconcileMode.NOT_FOUND
         var onBeforeConfirm: (suspend () -> Unit)? = null
         var onAfterConfirm: (suspend () -> Unit)? = null
         private val sentByToken = mutableMapOf<String, TelegramConfirmedBackup>()
+
+        override suspend fun awaitReady(): Outcome<Unit, AppError> = readiness
 
         override suspend fun sendStagedDocument(request: TelegramBackupUploadRequest): TelegramUploadResult {
             val cur = active.incrementAndGet()
@@ -376,6 +492,8 @@ class SequentialBackupEngineTest {
                 sendCount += 1
                 val itemId = request.fileName.substringBefore('.')
                 return when (itemId) {
+                    in offlineIds -> TelegramUploadResult.DefiniteFailure(AppError.Network("Connection lost"))
+
                     in definiteFailIds -> TelegramUploadResult.DefiniteFailure(AppError.Network("400 BAD", false))
 
                     in uncertainIds -> TelegramUploadResult.Uncertain("Simulated timeout after send")
@@ -432,10 +550,12 @@ class SequentialBackupEngineTest {
             return when {
                 terminalError != null -> TelegramReconciliationResult.Failed(terminalError!!, retryable = false)
 
-                searchIncompleteCursor > 0L && fromMessageId < searchIncompleteCursor ->
+                searchIncompleteCursor > 0L && reconcileMode == ReconcileMode.NOT_FOUND ->
                     TelegramReconciliationResult.SearchIncomplete(searchIncompleteCursor)
 
                 reconcileMode == ReconcileMode.NOT_FOUND -> TelegramReconciliationResult.NotFound
+
+                reconcileMode == ReconcileMode.STILL_SENDING -> TelegramReconciliationResult.StillSending
 
                 else -> TelegramReconciliationResult.Matched(
                     sentByToken[correlationToken] ?: TelegramConfirmedBackup(

@@ -70,13 +70,16 @@ internal class AndroidMediaUriExistenceProbe(
     }
 
     private fun probeContentResolver(uri: Uri): MediaUriStatus = try {
-        val hasRow = context.contentResolver.query(
-            uri,
-            arrayOf(BaseColumns._ID),
-            null,
-            null,
-            null
-        )?.use { cursor -> cursor.moveToFirst() } ?: false
+        // Asking for one item by its URI also finds it in the system Trash.
+        val supportsTrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+        val projection = listOfNotNull(
+            BaseColumns._ID,
+            MediaStore.MediaColumns.IS_TRASHED.takeIf { supportsTrash }
+        ).toTypedArray()
+        val hasRow = context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            val trashedColumn = if (supportsTrash) cursor.getColumnIndex(MediaStore.MediaColumns.IS_TRASHED) else -1
+            cursor.moveToFirst() && (trashedColumn < 0 || cursor.getInt(trashedColumn) == 0)
+        } ?: false
 
         if (!hasRow) {
             MediaUriStatus.CONFIRMED_MISSING

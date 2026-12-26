@@ -36,9 +36,13 @@ internal class DefaultAuthRepository(
     @Volatile
     private var parametersSentForCurrentClient: Boolean = false
 
+    /** Set once a client is starting, so a second caller cannot wind its state back to the beginning. */
+    @Volatile
+    private var isClientStarting: Boolean = false
+
     override suspend fun initialize(): Outcome<Unit, AppError> = lifecycleMutex.withLock {
         val currentState = mutableAuthState.value
-        val needsFreshStart = currentState is AuthState.Initializing ||
+        val needsFreshStart = (currentState is AuthState.Initializing && !isClientStarting) ||
             currentState is AuthState.Closed ||
             currentState is AuthState.Error
         if (!needsFreshStart) {
@@ -55,12 +59,14 @@ internal class DefaultAuthRepository(
         parametersSentForCurrentClient = false
         lastAccountLabel = ""
         mutableAuthState.value = AuthState.Initializing
+        isClientStarting = true
 
         val started = gateway.start(
             onAuthEvent = ::handleTdlibEvent,
             onFatalError = { error -> mutableAuthState.value = AuthState.Error(error) }
         )
         if (started is Outcome.Failure) {
+            isClientStarting = false
             mutableAuthState.value = AuthState.Error(started.error)
         }
         return started
@@ -96,6 +102,7 @@ internal class DefaultAuthRepository(
     }
 
     private fun handleTdlibEvent(event: TdlibAuthEvent) {
+        if (event is TdlibAuthEvent.Closed) isClientStarting = false
         if (event is TdlibAuthEvent.Closed || event is TdlibAuthEvent.LoggingOut) {
             parametersSentForCurrentClient = false
             lastAccountLabel = ""

@@ -68,7 +68,11 @@ public sealed interface TelegramUploadResult {
 public sealed interface TelegramReconciliationResult {
     public data class Matched(public val backup: TelegramConfirmedBackup) : TelegramReconciliationResult
 
+    /** A complete search proved the upload is not in Saved Messages and is not still being sent. */
     public data object NotFound : TelegramReconciliationResult
+
+    /** Telegram accepted the upload and is still sending it. Uploading again would create a duplicate. */
+    public data object StillSending : TelegramReconciliationResult
 
     public data class Ambiguous(public val candidateCount: Int, public val reason: String) :
         TelegramReconciliationResult
@@ -162,7 +166,14 @@ public data class TelegramThumbnailSource(
  * uncertain uploads, discovering cloud-only backups, and downloading thumbnails without exposing
  * TDLib types to domain or worker layers.
  */
+@Suppress("TooManyFunctions")
 public interface TelegramBackupGateway {
+    /**
+     * Starts the Telegram client if this process has not done so and waits until it is signed in and
+     * online. Fails with [AppError.Unauthorized] when the user has to sign in first.
+     */
+    public suspend fun awaitReady(): Outcome<Unit, AppError> = Outcome.Success(Unit)
+
     public suspend fun sendStagedDocument(request: TelegramBackupUploadRequest): TelegramUploadResult
 
     public suspend fun findBackupByCorrelationToken(

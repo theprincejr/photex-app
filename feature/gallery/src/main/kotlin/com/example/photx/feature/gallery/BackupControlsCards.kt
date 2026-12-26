@@ -105,7 +105,7 @@ private fun resolveExecutionCardVisuals(
 
     is BackupExecutionState.Queued -> ExecutionCardVisuals(
         title = "Backup Queued",
-        detail = "Waiting for network constraints to start sequential upload.",
+        detail = "Starts by itself as soon as there is a connection.",
         container = colors.surface,
         content = colors.onSurface
     )
@@ -131,9 +131,9 @@ private fun resolveExecutionCardVisuals(
     )
 
     is BackupExecutionState.WaitingForReconciliation -> ExecutionCardVisuals(
-        title = "Waiting for Reconciliation",
-        detail = "${executionState.uncertainMediaIds.size} uncertain upload(s) must be verified in " +
-            "Saved Messages before any new upload can run.",
+        title = "Checking Uploads",
+        detail = "${executionState.uncertainMediaIds.size} interrupted upload(s) are being checked in " +
+            "Saved Messages. Everything else keeps backing up.",
         container = colors.surface,
         content = colors.primary
     )

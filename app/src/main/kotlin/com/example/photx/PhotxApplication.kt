@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.example.photx.core.common.DispatcherProvider
+import com.example.photx.core.domain.backup.BackupScheduler
 import com.example.photx.core.domain.recovery.RecoveryRepository
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
@@ -26,11 +27,15 @@ class PhotxApplication :
     lateinit var recoveryRepository: RecoveryRepository
 
     @Inject
+    lateinit var backupScheduler: BackupScheduler
+
+    @Inject
     lateinit var dispatcherProvider: DispatcherProvider
 
     override fun onCreate() {
         super.onCreate()
         CoroutineScope(SupervisorJob() + dispatcherProvider.io).launch {
+            backupScheduler.startFolderScans()
             recoveryRepository.reconcilePendingRecoveryContinuations()
         }
     }

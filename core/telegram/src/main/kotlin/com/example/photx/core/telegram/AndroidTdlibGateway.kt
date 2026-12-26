@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -31,6 +32,7 @@ internal class AndroidTdlibGateway :
     private var activeClient: Client? = null
     private val _sendUpdates = MutableSharedFlow<TdlibSendUpdate>(extraBufferCapacity = SEND_UPDATE_BUFFER_CAPACITY)
     override val sendUpdates: Flow<TdlibSendUpdate> = _sendUpdates.asSharedFlow()
+    private val isOnline = MutableStateFlow(false)
     private val fileUpdates = MutableSharedFlow<TdlibFileUpdate>(extraBufferCapacity = FILE_UPDATE_BUFFER_CAPACITY)
 
     override fun start(
@@ -51,8 +53,13 @@ internal class AndroidTdlibGateway :
                             synchronized(clientLock) {
                                 activeClient = null
                             }
+                            isOnline.value = false
                         }
                         onAuthEvent(event)
+                    }
+
+                    is TdApi.UpdateConnectionState -> {
+                        isOnline.value = obj.state is TdApi.ConnectionStateReady
                     }
 
                     is TdApi.UpdateMessageSendSucceeded -> {
@@ -144,6 +151,9 @@ internal class AndroidTdlibGateway :
         sendQuery<TdApi.User, Long>(TdApi.GetMe()) { user ->
             Outcome.Success(user.id)
         }
+
+    override suspend fun awaitOnline(timeoutMs: Long): Boolean =
+        withTimeoutOrNull(timeoutMs) { isOnline.first { it } } == true
 
     override suspend fun getSavedMessagesChatId(userId: Long): Outcome<Long, AppError> =
         sendQuery<TdApi.Chat, Long>(TdApi.CreatePrivateChat(userId, false)) { chat ->
@@ -258,8 +268,7 @@ internal class AndroidTdlibGateway :
     override suspend fun resolveMessageThumbnailFileId(chatId: Long, messageId: Long): Outcome<Int?, AppError> {
         val request = TdApi.GetMessage(chatId, messageId)
         return sendQuery<TdApi.Message, Int?>(request) { msg ->
-            val doc = (msg.content as? TdApi.MessageDocument)?.document
-            Outcome.Success(doc?.thumbnail?.file?.id)
+            Outcome.Success(TdlibSentFile.from(msg.content)?.thumbnail?.file?.id)
         }
     }
 
@@ -352,18 +361,17 @@ internal class AndroidTdlibGateway :
 
     private fun mapSendSucceeded(update: TdApi.UpdateMessageSendSucceeded): TdlibSendUpdate.Succeeded? {
         val msg = update.message
-        val docContent = msg?.content as? TdApi.MessageDocument
-        val doc = docContent?.document
+        val doc = TdlibSentFile.from(msg?.content)
         return if (msg != null && doc != null) {
             TdlibSendUpdate.Succeeded(
                 oldMessageId = update.oldMessageId,
                 chatId = msg.chatId,
                 messageId = msg.id,
-                telegramFileId = doc.document?.id,
+                telegramFileId = doc.file?.id,
                 telegramThumbFileId = doc.thumbnail?.file?.id,
                 fileName = doc.fileName.orEmpty(),
-                byteCount = doc.document?.size ?: 0L,
-                caption = docContent.caption?.text
+                byteCount = doc.file?.size ?: 0L,
+                caption = doc.caption?.text
             )
         } else {
             null
@@ -371,19 +379,19 @@ internal class AndroidTdlibGateway :
     }
 
     private fun toCandidateDocument(message: TdApi.Message?): TdlibCandidateDocument? {
-        val docContent = message?.content as? TdApi.MessageDocument
-        val doc = docContent?.document
+        val doc = TdlibSentFile.from(message?.content)
         return if (message != null && doc != null) {
             TdlibCandidateDocument(
                 chatId = message.chatId,
                 messageId = message.id,
                 senderUserId = (message.senderId as? TdApi.MessageSenderUser)?.userId,
-                telegramFileId = doc.document?.id,
+                telegramFileId = doc.file?.id,
                 telegramThumbFileId = doc.thumbnail?.file?.id,
                 fileName = doc.fileName.orEmpty(),
-                byteCount = doc.document?.size ?: 0L,
-                caption = docContent.caption?.text,
-                isSendingPending = message.sendingState != null,
+                byteCount = doc.file?.size ?: 0L,
+                caption = doc.caption?.text,
+                isSendingPending = message.sendingState is TdApi.MessageSendingStatePending,
+                isSendingFailed = message.sendingState is TdApi.MessageSendingStateFailed,
                 mimeType = doc.mimeType.orEmpty().ifBlank { "application/octet-stream" },
                 dateSeconds = message.date.toLong(),
                 minithumbnailBytes = doc.minithumbnail?.data
@@ -403,8 +411,7 @@ internal class AndroidTdlibGateway :
 
     override suspend fun deleteTelegramFileIfSafe(chatId: Long, messageId: Long): Outcome<Boolean, AppError> {
         val docFile = sendQuery<TdApi.Message, TdApi.File?>(TdApi.GetMessage(chatId, messageId)) { msg ->
-            val doc = (msg.content as? TdApi.MessageDocument)?.document
-            Outcome.Success(doc?.document)
+            Outcome.Success(TdlibSentFile.from(msg.content)?.file)
         }
         return when (docFile) {
             is Outcome.Failure -> docFile
@@ -433,7 +440,7 @@ internal class AndroidTdlibGateway :
         crossinline transform: (T) -> Outcome<R, AppError>
     ): Outcome<R, AppError> {
         val client = synchronized(clientLock) { activeClient }
-            ?: return Outcome.Failure(AppError.Unexpected("TDLib client is not initialized."))
+            ?: return Outcome.Failure(AppError.Network("Telegram is not connected yet."))
 
         val dispatch: suspend () -> Outcome<R, AppError> = {
             suspendCancellableCoroutine { continuation ->

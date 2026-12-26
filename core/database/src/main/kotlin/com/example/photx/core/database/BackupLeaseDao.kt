@@ -15,14 +15,11 @@ public sealed interface LeaseAcquisitionResult {
         public val activeMediaId: String?,
         public val expiresAtMs: Long
     ) : LeaseAcquisitionResult
-
-    public data class ReconciliationOnlyRequired(public val uncertainMediaIds: List<String>) :
-        LeaseAcquisitionResult
 }
 
 /**
  * Compare-and-swap SQLite lease DAO guaranteeing at most one active backup worker globally
- * with monotonic fencing generations and reconciliation-only gating on uncertain uploads.
+ * with monotonic fencing generations. Uncertain uploads are reconciled by the worker holding the lease.
  */
 @Dao
 public abstract class BackupLeaseDao {
@@ -33,9 +30,6 @@ public abstract class BackupLeaseDao {
     )
     protected abstract suspend fun ensureSingletonRow()
 
-    @Query("SELECT id FROM media_items WHERE upload_attempt_uncertain = 1 ORDER BY taken_at ASC, id ASC")
-    protected abstract suspend fun findUncertainUploadIds(): List<String>
-
     @Query("SELECT COUNT(*) FROM media_items WHERE sync_state = 'QUEUED'")
     protected abstract suspend fun countQueuedItems(): Int
 
@@ -45,8 +39,7 @@ public abstract class BackupLeaseDao {
             "acquired_at_ms = :nowMs, expires_at_ms = :expiresAtMs, " +
             "fencing_token = fencing_token + 1 " +
             "WHERE id = ${BackupExecutionLeaseEntity.SINGLETON_ID} " +
-            "AND (owner_worker_id IS NULL OR expires_at_ms <= :nowMs) " +
-            "AND NOT EXISTS (SELECT 1 FROM media_items WHERE upload_attempt_uncertain = 1)"
+            "AND (owner_worker_id IS NULL OR owner_worker_id = :workerId OR expires_at_ms <= :nowMs)"
     )
     protected abstract suspend fun acquireIfFreeOrExpired(
         workerId: String,
@@ -65,10 +58,6 @@ public abstract class BackupLeaseDao {
         require(workerId.isNotBlank()) { "Lease owner workerId must not be blank." }
         require(leaseDurationMs > 0L) { "Lease duration must be positive." }
         ensureSingletonRow()
-        val uncertainIds = findUncertainUploadIds()
-        if (uncertainIds.isNotEmpty()) {
-            return LeaseAcquisitionResult.ReconciliationOnlyRequired(uncertainIds)
-        }
         val acquired = acquireIfFreeOrExpired(
             workerId = workerId,
             activeMediaId = activeMediaId,
@@ -79,16 +68,11 @@ public abstract class BackupLeaseDao {
         return if (acquired && current?.ownerWorkerId == workerId) {
             LeaseAcquisitionResult.Acquired(current.fencingToken)
         } else {
-            val postCheckUncertain = findUncertainUploadIds()
-            if (postCheckUncertain.isNotEmpty()) {
-                LeaseAcquisitionResult.ReconciliationOnlyRequired(postCheckUncertain)
-            } else {
-                LeaseAcquisitionResult.HeldByActiveWorker(
-                    ownerWorkerId = current?.ownerWorkerId.orEmpty(),
-                    activeMediaId = current?.activeMediaId,
-                    expiresAtMs = current?.expiresAtMs ?: 0L
-                )
-            }
+            LeaseAcquisitionResult.HeldByActiveWorker(
+                ownerWorkerId = current?.ownerWorkerId.orEmpty(),
+                activeMediaId = current?.activeMediaId,
+                expiresAtMs = current?.expiresAtMs ?: 0L
+            )
         }
     }
 

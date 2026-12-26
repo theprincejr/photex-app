@@ -188,12 +188,18 @@ public interface GalleryRepository {
         CompleteFreeUpResult.STALE_ITEM
 
     /**
-     * Verifies all `SYNCED` local items against Telegram Saved Messages and returns their local URIs
-     * for consented `MediaStore.createDeleteRequest` removal.
+     * Verifies `SYNCED` local items against Telegram Saved Messages and returns the local URIs of up
+     * to [FREE_UP_BATCH_LIMIT] of them, ready to be moved to the system Trash with the user's consent.
      */
     public suspend fun prepareFreeUpSpace(
         onProgress: (checkedCount: Int, totalCount: Int) -> Unit = { _, _ -> }
     ): Outcome<List<String>, AppError> = Outcome.Failure(AppError.Io("Free up space unavailable."))
+
+    /**
+     * Marks the backed-up items behind [localUris] as cloud-only once their files have left the
+     * gallery, and returns how many were.
+     */
+    public suspend fun completeFreeUpForUris(localUris: List<String>): Int = 0
 
     /**
      * Recovers interrupted [com.example.photx.core.model.SyncState.UPLOADING] records only after
@@ -203,5 +209,8 @@ public interface GalleryRepository {
 
     public companion object {
         public const val DEFAULT_WINDOW_LIMIT: Int = 100
+
+        /** Android refuses to trash very long lists in one request. */
+        public const val FREE_UP_BATCH_LIMIT: Int = 500
     }
 }
