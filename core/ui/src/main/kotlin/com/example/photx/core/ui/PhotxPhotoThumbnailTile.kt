@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -92,6 +93,7 @@ public fun PhotxPhotoThumbnailTile(
     onLongClick: (() -> Unit)? = null
 ) {
     val colors = PhotxTheme.colorScheme
+    val origins = LocalPhotxMediaOrigins.current
     val tileShape = RoundedCornerShape(PhotxTheme.radii.gridTile)
     val scaleModifier = if (selectionEnabled || isSelected) {
         val tileScale by animateFloatAsState(
@@ -115,6 +117,7 @@ public fun PhotxPhotoThumbnailTile(
 
     Box(
         modifier = modifier
+            .photxMediaOrigin(origins, item.id, item.localThumbPath)
             .aspectRatio(1f)
             .combinedClickable(
                 role = Role.Image,
@@ -133,7 +136,8 @@ public fun PhotxPhotoThumbnailTile(
     ) {
         ThumbnailImageContent(
             localThumbPath = item.localThumbPath,
-            contentDescription = item.contentDescription
+            contentDescription = item.contentDescription,
+            onImageSize = { size -> origins?.recordImageSize(item.id, size) }
         )
 
         TileOverlays(
@@ -190,7 +194,7 @@ private fun BoxScope.TileOverlays(
 }
 
 @Composable
-private fun ThumbnailImageContent(localThumbPath: String?, contentDescription: String?) {
+private fun ThumbnailImageContent(localThumbPath: String?, contentDescription: String?, onImageSize: (Size) -> Unit) {
     val thumbPath = localThumbPath?.takeIf { it.isNotBlank() }
     var decodeFailed by remember(thumbPath) { mutableStateOf(false) }
     if (thumbPath != null && !decodeFailed) {
@@ -206,6 +210,7 @@ private fun ThumbnailImageContent(localThumbPath: String?, contentDescription: S
             model = request,
             contentDescription = contentDescription,
             contentScale = ContentScale.Crop,
+            onSuccess = { onImageSize(it.painter.intrinsicSize) },
             onError = { decodeFailed = true },
             modifier = Modifier.fillMaxSize()
         )

@@ -186,6 +186,11 @@ class WorkManagerBackupSchedulerAndRegistryTest {
             assertEquals(NetworkType.UNMETERED, enqueued.single().constraints.requiredNetworkType)
             assertTrue(enqueued.single().constraints.requiresCharging())
 
+            // Photos already waiting count as work too, even when nothing had failed.
+            workManager.cancelUniqueWork(WorkManagerBackupScheduler.UNIQUE_BACKUP_WORK_NAME).result.get()
+            assertEquals(0, scheduler.retryFailedBackups())
+            assertEquals(BackupExecutionState.Queued, registry.observeExecutionState().first())
+
             scheduler.pauseBackup()
             assertTrue(prefsRepo.getPreferences().isPaused)
             assertEquals(BackupExecutionState.Paused, registry.observeExecutionState().first())

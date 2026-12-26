@@ -69,7 +69,7 @@ internal class WorkManagerBackupScheduler(
     override suspend fun retryFailedBackups(): Int = withContext(dispatcherProvider.io) {
         val requeuedCount = syncStateDao.retryAllFailedBackups()
         val isPaused = backupPreferencesRepository?.getPreferences()?.isPaused == true
-        val hasWork = requeuedCount > 0 || syncStateDao.findUncertainUploads().isNotEmpty()
+        val hasWork = syncStateDao.countQueued() > 0 || syncStateDao.findUncertainUploads().isNotEmpty()
         if (hasWork && !isPaused) {
             scheduleInternal(replaceIfTail = false)
         }

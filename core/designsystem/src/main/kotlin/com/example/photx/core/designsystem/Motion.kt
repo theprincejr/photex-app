@@ -9,6 +9,8 @@ import kotlin.math.PI
 private const val PUSH_RESPONSE_SECONDS = 0.38f
 private const val SNAPPY_RESPONSE_SECONDS = 0.32f
 private const val SNAPPY_DAMPING = 0.82f
+private const val ZOOM_RESPONSE_SECONDS = 0.36f
+private const val ZOOM_VISIBILITY_THRESHOLD = 0.002f
 private const val FADE_RESPONSE_SECONDS = 0.28f
 
 /**
@@ -29,6 +31,13 @@ public object PhotxMotion {
     public val fade: FiniteAnimationSpec<Float> = spring(
         dampingRatio = 1f,
         stiffness = stiffnessFor(FADE_RESPONSE_SECONDS)
+    )
+
+    /** Growing a photo out of the grid, from 0 to 1, and back again. Never overshoots. */
+    public val zoom: FiniteAnimationSpec<Float> = spring(
+        dampingRatio = 1f,
+        stiffness = stiffnessFor(ZOOM_RESPONSE_SECONDS),
+        visibilityThreshold = ZOOM_VISIBILITY_THRESHOLD
     )
 
     /** Moving or resizing a control in response to a touch, with a slight overshoot. */

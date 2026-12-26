@@ -10,18 +10,16 @@ import android.net.Uri
 import android.os.Build
 import android.widget.MediaController
 import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -33,24 +31,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -60,13 +57,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
+import coil3.imageLoader
 import coil3.request.ImageRequest
-import coil3.size.Precision
 import com.example.photx.core.designsystem.PhotxMotion
 import com.example.photx.core.designsystem.PhotxTheme
 import com.example.photx.core.domain.gallery.GalleryMediaItem
 import com.example.photx.core.model.MediaType
 import com.example.photx.core.model.SyncState
+import com.example.photx.core.ui.LocalPhotxMediaOrigins
 import com.example.photx.core.ui.PhotxBackAction
 import com.example.photx.core.ui.PhotxBackdropState
 import com.example.photx.core.ui.PhotxBadgeDisplayMode
@@ -85,18 +83,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.launch
 
-private const val MIN_ZOOM_SCALE = 1f
-private const val DOUBLE_TAP_ZOOM_SCALE = 2.5f
-private const val MAX_ZOOM_SCALE = 4f
-private const val MAX_VIEWER_BITMAP_DIMENSION = 2048
 private const val PREVIEW_DIM_ALPHA = 0.25f
+private const val BARS_CLOSING_FADE_MS = 90
 private const val DRAG_DISMISS_THRESHOLD_DP = 140
-private const val DRAG_BACKDROP_FADE_RANGE_PX = 700f
-private const val DRAG_SCALE_DAMPING_PX = 2400f
-private const val DRAG_HIDE_CONTROLS_THRESHOLD_PX = 12f
 private const val SHA256_PREVIEW_CHARS = 16
 private const val BYTES_PER_KB = 1024.0
 private const val BYTES_PER_MB = BYTES_PER_KB * BYTES_PER_KB
@@ -108,6 +100,7 @@ private val VIEWER_TIME_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPatte
  */
 @Composable
 public fun MediaViewerRoute(
+    initialMediaId: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: MediaViewerViewModel = hiltViewModel()
@@ -153,6 +146,7 @@ public fun MediaViewerRoute(
     MediaViewerScreen(
         uiState = uiState,
         onBack = onBack,
+        initialMediaId = initialMediaId,
         onEnsureCloudThumbnail = viewModel::ensureCloudThumbnail,
         onEnsureCloudOriginal = { id -> viewModel.ensureCloudOriginalLoaded(id) },
         onRetryCloudOriginal = { id -> viewModel.ensureCloudOriginalLoaded(id, forceRetry = true) },
@@ -223,12 +217,16 @@ private fun handleApi29ConsentResult(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * @param initialMediaId the tapped photo, used to grow the viewer out of its grid tile before
+ * [uiState] has loaded. Without it, or outside the app shell, the viewer simply appears.
+ */
 @Composable
 public fun MediaViewerScreen(
     uiState: MediaViewerUiState,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    initialMediaId: String = "",
     onEnsureCloudThumbnail: (String) -> Unit = {},
     onEnsureCloudOriginal: (String) -> Unit = {},
     onRetryCloudOriginal: (String) -> Unit = {},
@@ -236,80 +234,165 @@ public fun MediaViewerScreen(
     onBackupItem: (String) -> Unit = {},
     onFreeUpItem: (String) -> Unit = {}
 ) {
-    var showControls by remember { mutableStateOf(true) }
-    var showInfoSheet by remember { mutableStateOf(false) }
+    val origins = LocalPhotxMediaOrigins.current
+    val transition = rememberViewerTransition(origins)
+    val scope = rememberCoroutineScope()
+    var currentItem by remember { mutableStateOf<GalleryMediaItem?>(null) }
+    var isPagerDrawn by remember { mutableStateOf(false) }
+    val close: () -> Unit = {
+        if (!transition.isClosing) {
+            scope.launch {
+                transition.close(currentItem?.id ?: initialMediaId, currentItem?.displayAspectRatio())
+                onBack()
+            }
+        }
+    }
+    val heroReady = remember { CompletableDeferred<Unit>() }
+    OpenViewerEffect(transition, initialMediaId, isHeroReady = heroReady::await)
+    PreloadOriginalEffect(uiState.items.getOrNull(uiState.initialIndex))
+    DisposableEffect(transition) { onDispose { transition.showAllTiles() } }
+    BackHandler(onBack = close)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Transparent)
+            .viewerBackdrop(transition)
+            // Keeps touches from reaching the grid underneath.
+            .pointerInput(Unit) { detectTapGestures { } }
     ) {
-        when {
-            uiState.isLoading -> Box(
-                modifier = Modifier.fillMaxSize().background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(color = PhotxTheme.colorScheme.primary)
-            }
-
-            uiState.items.isEmpty() -> PhotxEmptyState(
-                title = "Media unavailable",
-                message = "The selected item could not be found in the local gallery index.",
-                primaryActionLabel = "Back",
-                onPrimaryAction = onBack,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .align(Alignment.Center)
+        // Video surfaces cannot be resized smoothly, so the thumbnail takes their place on the way out.
+        val isVideoClosing = transition.isClosing && currentItem?.mediaType == MediaType.VIDEO
+        if (!isPagerDrawn || isVideoClosing) {
+            ViewerHeroImage(
+                thumbnailPath = currentItem?.localThumbPath ?: origins?.thumbnailPathOf(initialMediaId),
+                onReady = { heroReady.complete(Unit) },
+                modifier = Modifier.viewerPhotoTransform(transition)
             )
+        }
+        when {
+            !transition.isOpen || isVideoClosing -> Unit
+
+            uiState.isLoading -> CircularProgressIndicator(
+                color = PhotxTheme.colorScheme.primary,
+                modifier = Modifier.align(Alignment.Center)
+            )
+
+            uiState.items.isEmpty() -> MissingMediaMessage(onClose = close)
 
             else -> ViewerPagerContent(
                 uiState = uiState,
-                showControls = showControls,
-                showInfoSheet = showInfoSheet,
-                onToggleControls = { showControls = !showControls },
-                onShowInfoChange = { showInfoSheet = it },
+                transition = transition,
+                onDrawn = { isPagerDrawn = true },
+                onCurrentItemChange = { currentItem = it },
                 onEnsureCloudThumbnail = onEnsureCloudThumbnail,
                 onEnsureCloudOriginal = onEnsureCloudOriginal,
                 onRetryCloudOriginal = onRetryCloudOriginal,
                 onRestoreToDevice = onRestoreToDevice,
                 onBackupItem = onBackupItem,
                 onFreeUpItem = onFreeUpItem,
-                onBack = onBack
+                onClose = close
             )
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MissingMediaMessage(onClose: () -> Unit) {
+    PhotxEmptyState(
+        title = "Media unavailable",
+        message = "The selected item could not be found in the local gallery index.",
+        primaryActionLabel = "Back",
+        onPrimaryAction = onClose,
+        modifier = Modifier.fillMaxSize()
+    )
+}
+
+private fun GalleryMediaItem.displayAspectRatio(): Float? =
+    if (width > 0 && height > 0) width.toFloat() / height else null
+
+/** Decodes the full photo while the viewer is still opening, so it is sharp almost at once. */
+@Composable
+private fun PreloadOriginalEffect(item: GalleryMediaItem?) {
+    val context = LocalContext.current
+    val uri = item?.localUri?.takeIf { item.mediaType == MediaType.IMAGE }
+    LaunchedEffect(uri) {
+        if (uri != null) context.imageLoader.enqueue(viewerImageRequest(context, Uri.parse(uri)))
+    }
+}
+
 @Composable
 private fun ViewerPagerContent(
     uiState: MediaViewerUiState,
-    showControls: Boolean,
-    showInfoSheet: Boolean,
-    onToggleControls: () -> Unit,
-    onShowInfoChange: (Boolean) -> Unit,
+    transition: ViewerTransition,
+    onDrawn: () -> Unit,
+    onCurrentItemChange: (GalleryMediaItem) -> Unit,
     onEnsureCloudThumbnail: (String) -> Unit,
     onEnsureCloudOriginal: (String) -> Unit,
     onRetryCloudOriginal: (String) -> Unit,
     onRestoreToDevice: (String) -> Unit,
     onBackupItem: (String) -> Unit,
     onFreeUpItem: (String) -> Unit,
-    onBack: () -> Unit
+    onClose: () -> Unit
 ) {
     val items = uiState.items
+    var showControls by remember { mutableStateOf(true) }
+    var showInfoSheet by remember { mutableStateOf(false) }
     val pagerState = rememberPagerState(
         initialPage = uiState.initialIndex.coerceIn(0, items.lastIndex),
         pageCount = { items.size }
     )
-    val currentItem = items[pagerState.currentPage]
-    val dragOffsetY = remember { Animatable(0f) }
-    val dragScope = rememberCoroutineScope()
-    val dismissThresholdPx = with(LocalDensity.current) { DRAG_DISMISS_THRESHOLD_DP.dp.toPx() }
-    val backdropAlpha = (1f - (abs(dragOffsetY.value) / DRAG_BACKDROP_FADE_RANGE_PX)).coerceIn(0.35f, 1f)
-    val dragScale = (1f - (abs(dragOffsetY.value) / DRAG_SCALE_DAMPING_PX)).coerceIn(0.84f, 1f)
-    val controlsVisible = showControls && abs(dragOffsetY.value) <= DRAG_HIDE_CONTROLS_THRESHOLD_PX
+    val currentItem = items[pagerState.currentPage.coerceIn(0, items.lastIndex)]
+    CurrentItemEffects(currentItem, transition, onCurrentItemChange, onEnsureCloudThumbnail)
+    LaunchedEffect(Unit) {
+        // Two frames: one to build the pager, one to be sure it has been drawn.
+        withFrameNanos { }
+        withFrameNanos { }
+        onDrawn()
+    }
 
+    val barBackdrop = rememberPhotxBackdropState()
+    // Video plays on its own surface, which the blur cannot capture.
+    val canBlur = currentItem.mediaType == MediaType.IMAGE
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ViewerDismissiblePager(
+            pagerState = pagerState,
+            items = items,
+            cloudOriginalStates = uiState.cloudOriginalStates,
+            transition = transition,
+            modifier = Modifier.photxBackdropSource(barBackdrop, enabled = canBlur && !transition.isClosing),
+            onClose = onClose,
+            onTap = { showControls = !showControls },
+            onRetryCloudOriginal = onRetryCloudOriginal
+        )
+        ViewerOverlayBars(
+            uiState = uiState,
+            currentItem = currentItem,
+            controlsVisible = showControls && !transition.isDragging && !transition.isClosing,
+            isClosing = transition.isClosing,
+            backdrop = barBackdrop.takeIf { canBlur },
+            showInfoSheet = showInfoSheet,
+            onShowInfoChange = { showInfoSheet = it },
+            onBackupItem = onBackupItem,
+            onFreeUpItem = onFreeUpItem,
+            onEnsureCloudOriginal = onEnsureCloudOriginal,
+            onRestoreToDevice = onRestoreToDevice,
+            onBack = onClose
+        )
+    }
+}
+
+@Composable
+private fun CurrentItemEffects(
+    currentItem: GalleryMediaItem,
+    transition: ViewerTransition,
+    onCurrentItemChange: (GalleryMediaItem) -> Unit,
+    onEnsureCloudThumbnail: (String) -> Unit
+) {
+    LaunchedEffect(currentItem) {
+        onCurrentItemChange(currentItem)
+        transition.hideTileOf(currentItem.id)
+    }
     LaunchedEffect(currentItem.id, currentItem.syncState, currentItem.mediaType, currentItem.localThumbPath) {
         if (currentItem.syncState == SyncState.CLOUD_ONLY &&
             currentItem.mediaType == MediaType.IMAGE &&
@@ -317,46 +400,6 @@ private fun ViewerPagerContent(
         ) {
             onEnsureCloudThumbnail(currentItem.id)
         }
-    }
-
-    val barBackdrop = rememberPhotxBackdropState()
-    // Video plays on its own surface, which the blur cannot capture.
-    val canBlur = currentItem.mediaType == MediaType.IMAGE
-
-    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = backdropAlpha))) {
-        ViewerDismissiblePager(
-            pagerState = pagerState,
-            items = items,
-            cloudOriginalStates = uiState.cloudOriginalStates,
-            dragOffsetY = dragOffsetY.value,
-            dragScale = dragScale,
-            modifier = Modifier.photxBackdropSource(barBackdrop, enabled = canBlur),
-            onDragDelta = { delta -> dragScope.launch { dragOffsetY.snapTo(dragOffsetY.value + delta) } },
-            onDragRelease = {
-                if (abs(dragOffsetY.value) >= dismissThresholdPx) {
-                    onBack()
-                } else {
-                    dragScope.launch {
-                        dragOffsetY.animateTo(0f, PhotxMotion.snappy)
-                    }
-                }
-            },
-            onTap = onToggleControls,
-            onRetryCloudOriginal = onRetryCloudOriginal
-        )
-        ViewerOverlayBars(
-            uiState = uiState,
-            currentItem = currentItem,
-            controlsVisible = controlsVisible,
-            backdrop = barBackdrop.takeIf { canBlur },
-            showInfoSheet = showInfoSheet,
-            onShowInfoChange = onShowInfoChange,
-            onBackupItem = onBackupItem,
-            onFreeUpItem = onFreeUpItem,
-            onEnsureCloudOriginal = onEnsureCloudOriginal,
-            onRestoreToDevice = onRestoreToDevice,
-            onBack = onBack
-        )
     }
 }
 
@@ -366,6 +409,7 @@ private fun BoxScope.ViewerOverlayBars(
     uiState: MediaViewerUiState,
     currentItem: GalleryMediaItem,
     controlsVisible: Boolean,
+    isClosing: Boolean,
     backdrop: PhotxBackdropState?,
     showInfoSheet: Boolean,
     onShowInfoChange: (Boolean) -> Unit,
@@ -377,16 +421,18 @@ private fun BoxScope.ViewerOverlayBars(
 ) {
     val currentCloudState = uiState.cloudOriginalStates[currentItem.id] ?: CloudOriginalUiState.Idle
     val currentRestoreState = uiState.restoreStates[currentItem.id] ?: CloudRestoreUiState.Idle
+    // On the way out the bars get clear of the shrinking photo quickly.
+    val barsExitSpec = if (isClosing) tween<Float>(BARS_CLOSING_FADE_MS) else PhotxMotion.fade
     AnimatedVisibility(
         visible = controlsVisible,
         enter = fadeIn(PhotxMotion.fade),
-        exit = fadeOut(PhotxMotion.fade),
+        exit = fadeOut(barsExitSpec),
         modifier = Modifier.align(Alignment.TopCenter)
     ) { ViewerTopBar(item = currentItem, backdrop = backdrop, onBack = onBack) }
     AnimatedVisibility(
         visible = controlsVisible,
         enter = fadeIn(PhotxMotion.fade),
-        exit = fadeOut(PhotxMotion.fade),
+        exit = fadeOut(barsExitSpec),
         modifier = Modifier.align(Alignment.BottomCenter)
     ) {
         ViewerBottomActionBar(
@@ -411,41 +457,42 @@ private fun BoxScope.ViewerOverlayBars(
 
 @Composable
 private fun ViewerDismissiblePager(
-    pagerState: androidx.compose.foundation.pager.PagerState,
+    pagerState: PagerState,
     items: List<GalleryMediaItem>,
     cloudOriginalStates: Map<String, CloudOriginalUiState>,
-    dragOffsetY: Float,
-    dragScale: Float,
-    onDragDelta: (Float) -> Unit,
-    onDragRelease: () -> Unit,
+    transition: ViewerTransition,
+    onClose: () -> Unit,
     onTap: () -> Unit,
     onRetryCloudOriginal: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val currentId = items[pagerState.currentPage].id
-    val dragModifier = if (dragOffsetY != 0f) {
-        Modifier.graphicsLayer {
-            translationY = dragOffsetY
-            scaleX = dragScale
-            scaleY = dragScale
-        }
-    } else {
-        Modifier
-    }
+    val scope = rememberCoroutineScope()
+    val dismissThresholdPx = with(LocalDensity.current) { DRAG_DISMISS_THRESHOLD_DP.dp.toPx() }
     HorizontalPager(
         state = pagerState,
         beyondViewportPageCount = 1,
+        key = { page -> items[page].id },
         modifier = modifier
             .fillMaxSize()
-            .then(dragModifier)
-            .verticalDragToDismiss(key = currentId, onDelta = onDragDelta, onRelease = onDragRelease)
+            .viewerPhotoTransform(transition)
+            .verticalDragToDismiss(
+                key = pagerState.currentPage,
+                onDelta = { delta -> scope.launch { transition.dragBy(delta) } },
+                onRelease = {
+                    if (transition.dragDistance >= dismissThresholdPx) {
+                        onClose()
+                    } else {
+                        scope.launch { transition.cancelDrag() }
+                    }
+                }
+            )
     ) { page ->
         val pageItem = items[page]
-        val pageCloudState = cloudOriginalStates[pageItem.id] ?: CloudOriginalUiState.Idle
         when (pageItem.mediaType) {
             MediaType.IMAGE -> ZoomableImagePage(
                 item = pageItem,
-                cloudOriginalState = pageCloudState,
+                cloudOriginalState = cloudOriginalStates[pageItem.id] ?: CloudOriginalUiState.Idle,
+                isClosing = transition.isClosing,
                 onTap = onTap,
                 onRetry = { onRetryCloudOriginal(pageItem.id) }
             )
@@ -465,176 +512,7 @@ private fun Modifier.verticalDragToDismiss(key: Any, onDelta: (Float) -> Unit, o
     }
 
 @Composable
-private fun ZoomableImagePage(
-    item: GalleryMediaItem,
-    cloudOriginalState: CloudOriginalUiState,
-    onTap: () -> Unit,
-    onRetry: () -> Unit
-) {
-    var scale by remember(item.id) { mutableFloatStateOf(MIN_ZOOM_SCALE) }
-    var offset by remember(item.id) { mutableStateOf(Offset.Zero) }
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val updatedScale = (scale * zoomChange).coerceIn(MIN_ZOOM_SCALE, MAX_ZOOM_SCALE)
-        scale = updatedScale
-        offset = if (updatedScale > MIN_ZOOM_SCALE) offset + panChange else Offset.Zero
-    }
-    val verifiedOriginalModel = resolveVerifiedViewerModel(item, cloudOriginalState)
-    var decodeState by remember(item.id, verifiedOriginalModel) {
-        mutableStateOf<ImageDecodeState>(
-            if (verifiedOriginalModel != null) ImageDecodeState.Loading else ImageDecodeState.Idle
-        )
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(item.id) {
-                detectTapGestures(
-                    onTap = { onTap() },
-                    onDoubleTap = {
-                        if (verifiedOriginalModel != null && decodeState is ImageDecodeState.Success) {
-                            scale = if (scale > MIN_ZOOM_SCALE) MIN_ZOOM_SCALE else DOUBLE_TAP_ZOOM_SCALE
-                            if (scale == MIN_ZOOM_SCALE) offset = Offset.Zero
-                        }
-                    }
-                )
-            }
-            .transformable(state = transformState, canPan = { scale > MIN_ZOOM_SCALE }),
-        contentAlignment = Alignment.Center
-    ) {
-        ZoomableImageContent(
-            item = item,
-            verifiedOriginalModel = verifiedOriginalModel,
-            cloudOriginalState = cloudOriginalState,
-            decodeState = decodeState,
-            scale = scale,
-            offset = offset,
-            onDecodeStateChange = { decodeState = it },
-            onRetry = onRetry
-        )
-    }
-}
-
-private fun resolveVerifiedViewerModel(item: GalleryMediaItem, cloudOriginalState: CloudOriginalUiState): Any? {
-    val localUriModel = item.localUri?.let(Uri::parse)
-    return when {
-        localUriModel != null -> localUriModel
-
-        item.syncState != SyncState.CLOUD_ONLY ->
-            item.localThumbPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
-
-        cloudOriginalState is CloudOriginalUiState.Ready ->
-            File(cloudOriginalState.cachedFilePath).takeIf { it.isFile && it.length() > 0L }
-
-        else -> null
-    }
-}
-
-@Composable
-private fun ZoomableImageContent(
-    item: GalleryMediaItem,
-    verifiedOriginalModel: Any?,
-    cloudOriginalState: CloudOriginalUiState,
-    decodeState: ImageDecodeState,
-    scale: Float,
-    offset: Offset,
-    onDecodeStateChange: (ImageDecodeState) -> Unit,
-    onRetry: () -> Unit
-) {
-    val thumbFile = item.localThumbPath?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
-    if (verifiedOriginalModel == null) {
-        if (cloudOriginalState is CloudOriginalUiState.Idle && thumbFile != null) {
-            ZoomableAsyncImage(
-                model = thumbFile,
-                contentDescription = item.fileName,
-                scale = scale,
-                offset = offset,
-                onLoading = {},
-                onSuccess = { onDecodeStateChange(ImageDecodeState.Success) },
-                onError = {}
-            )
-            return
-        }
-        val effectiveState = if (cloudOriginalState is CloudOriginalUiState.Ready) {
-            CloudOriginalUiState.Failed("Cached original file is unavailable.", isIntegrityError = false)
-        } else {
-            cloudOriginalState
-        }
-        CloudPreviewPlaceholder(item.localThumbPath, effectiveState, onRetry)
-        return
-    }
-    if (decodeState is ImageDecodeState.Loading && thumbFile != null) {
-        ZoomableAsyncImage(
-            model = thumbFile,
-            contentDescription = item.fileName,
-            scale = scale,
-            offset = offset,
-            onLoading = {},
-            onSuccess = {},
-            onError = {}
-        )
-    }
-    ZoomableAsyncImage(
-        model = verifiedOriginalModel,
-        contentDescription = item.fileName,
-        scale = scale,
-        offset = offset,
-        onLoading = { onDecodeStateChange(ImageDecodeState.Loading) },
-        onSuccess = { onDecodeStateChange(ImageDecodeState.Success) },
-        onError = { msg -> onDecodeStateChange(ImageDecodeState.Failed(msg)) }
-    )
-    if (decodeState is ImageDecodeState.Failed) {
-        DecodeErrorOverlay(message = decodeState.message, onRetry = onRetry)
-    }
-}
-
-private sealed interface ImageDecodeState {
-    data object Idle : ImageDecodeState
-    data object Loading : ImageDecodeState
-    data object Success : ImageDecodeState
-    data class Failed(val message: String) : ImageDecodeState
-}
-
-@Composable
-private fun ZoomableAsyncImage(
-    model: Any,
-    contentDescription: String,
-    scale: Float,
-    offset: Offset,
-    onLoading: () -> Unit,
-    onSuccess: () -> Unit,
-    onError: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val request = remember(context, model) {
-        ImageRequest.Builder(context)
-            .data(model)
-            .size(MAX_VIEWER_BITMAP_DIMENSION)
-            .precision(Precision.INEXACT)
-            .build()
-    }
-    AsyncImage(
-        model = request,
-        contentDescription = contentDescription,
-        contentScale = ContentScale.Fit,
-        onLoading = { onLoading() },
-        onSuccess = { onSuccess() },
-        onError = { result ->
-            onError(result.result.throwable.message ?: "Unable to decode image.")
-        },
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer(
-                scaleX = scale,
-                scaleY = scale,
-                translationX = offset.x,
-                translationY = offset.y
-            )
-    )
-}
-
-@Composable
-private fun DecodeErrorOverlay(message: String, onRetry: () -> Unit) {
+internal fun DecodeErrorOverlay(message: String, onRetry: () -> Unit) {
     val spacing = PhotxTheme.spacing
     val glass = PhotxTheme.glass
     Surface(
@@ -655,7 +533,7 @@ private fun DecodeErrorOverlay(message: String, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun CloudPreviewPlaceholder(
+internal fun CloudPreviewPlaceholder(
     localThumbPath: String?,
     cloudOriginalState: CloudOriginalUiState,
     onRetry: () -> Unit

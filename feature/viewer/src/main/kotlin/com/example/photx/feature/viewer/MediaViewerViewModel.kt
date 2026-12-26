@@ -21,7 +21,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-private const val VIEWER_WINDOW_LIMIT = 100
+private const val VIEWER_WINDOW_LIMIT = 1_000
 private const val STOP_TIMEOUT_MS = 5_000L
 
 @Immutable
@@ -109,14 +109,17 @@ public class MediaViewerViewModel @Inject constructor(
     ) { recent, single, loaded, (originals, restores), actions ->
         val list = when {
             recent.any { it.id == initialItemId } -> recent
-            single != null -> listOf(single) + recent.filterNot { it.id == single.id }
+
+            // Outside the window means older than everything in it.
+            single != null -> recent + single
+
             else -> recent
         }
         val idx = list.indexOfFirst { it.id == initialItemId }.coerceAtLeast(0)
         MediaViewerUiState(
             items = list,
             initialIndex = idx,
-            isLoading = !loaded && list.isEmpty(),
+            isLoading = !loaded && list.none { it.id == initialItemId },
             cloudOriginalStates = originals,
             restoreStates = restores,
             isVerifyingFreeUp = actions.isVerifyingFreeUp,

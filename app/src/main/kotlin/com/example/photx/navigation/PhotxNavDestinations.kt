@@ -49,20 +49,12 @@ private val drillDownRoutes = setOf(ROUTE_ALBUM_DETAIL, ROUTE_FOLDER_DETAIL, ROU
 internal fun NavBackStackEntry.isDrillDown(): Boolean = destination.route in drillDownRoutes
 
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.iosDrillDownExit(): ExitTransition =
-    if (targetState.destination.route == ROUTE_VIEWER) {
-        ExitTransition.None
-    } else {
-        slideOutHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } +
-            fadeOut(PhotxMotion.fade, targetAlpha = PARALLAX_MIN_ALPHA)
-    }
+    slideOutHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } +
+        fadeOut(PhotxMotion.fade, targetAlpha = PARALLAX_MIN_ALPHA)
 
 internal fun AnimatedContentTransitionScope<NavBackStackEntry>.iosDrillDownPopEnter(): EnterTransition =
-    if (initialState.destination.route == ROUTE_VIEWER) {
-        EnterTransition.None
-    } else {
-        slideInHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } +
-            fadeIn(PhotxMotion.fade, initialAlpha = PARALLAX_MIN_ALPHA)
-    }
+    slideInHorizontally(PhotxMotion.push) { -it / PARALLAX_DIVISOR } +
+        fadeIn(PhotxMotion.fade, initialAlpha = PARALLAX_MIN_ALPHA)
 
 internal fun NavGraphBuilder.photxAlbumAndFolderDetailDestinations(navController: NavHostController) {
     composable(
